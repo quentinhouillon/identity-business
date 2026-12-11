@@ -10,7 +10,7 @@ It provides:
 - Password-based account key derivation
 - Recovery key derivation
 - Vault key generation
-- User identity keys (X25519 + Ed25519) with a signed user binding
+- User identity keys (X25519 + ML-KEM-768 + Ed25519 + ML-DSA-65) with a signed user binding
 - Peer identity verification, key pinning and fingerprints
 - Authenticated Vault key sharing
 - Identity private key encryption and decryption
@@ -32,29 +32,31 @@ The main sizes are:
 
 | Value                           |      Size |
 | ------------------------------- | --------: |
-| X25519 / Ed25519 public key     |  32 bytes |
-| Symmetric and derived keys      |  32 bytes |
-| Ed25519 signature               |  64 bytes |
-| XChaCha20 nonce                 |  24 bytes |
-| Poly1305 tag                    |  16 bytes |
-| Password salt                   |  32 bytes |
-| Recovery key                    |  32 bytes |
-| Encrypted identity blob         | 105 bytes |
-| Wrapped Vault key               | 169 bytes |
+| X25519 / Ed25519 public key      |    32 bytes |
+| ML-KEM-768 public key            |  1,184 bytes |
+| ML-DSA-65 public key             |  1,952 bytes |
+| Hybrid Ed25519 + ML-DSA signature|  3,373 bytes |
+| Symmetric and derived keys       |       32 bytes |
+| XChaCha20 nonce                  |       24 bytes |
+| Poly1305 tag                     |       16 bytes |
+| Password salt                    |       32 bytes |
+| Recovery key                     |       32 bytes |
+| Encrypted identity blob (v2)     |      201 bytes |
+| Wrapped Vault key (v2)           |    4,566 bytes |
 
 ## Cryptography
 
 The cryptographic layer uses:
 
 - XChaCha20-Poly1305 for authenticated encryption
-- X25519 for key agreement
-- Ed25519 for signatures (identity binding and Vault key envelopes)
+- X25519 and ML-KEM-768 for hybrid key agreement
+- Ed25519 and ML-DSA-65 for hybrid signatures (identity binding and Vault key envelopes)
 - HKDF-SHA256 for key separation
 - Argon2id for password-based derivation
 - SHA-256 for fingerprints
 - `zeroize` for sensitive key material where applicable
 
-The current protocol version is `1`.
+Identities, encrypted identity blobs, and wrapped Vault keys use protocol version `2`.
 
 The Rust code is split in two modules:
 
@@ -257,12 +259,12 @@ The Vault key encrypts nodes, edges, history, and security events. It must never
 
 ## Identity
 
-Each user has an identity made of two key pairs:
+Each user has four key pairs:
 
-- X25519: key agreement, used to receive Vault keys.
-- Ed25519: signatures, used to prove who created a binding or a Vault key envelope.
+- X25519 and ML-KEM-768: hybrid key agreement, used to receive Vault keys.
+- Ed25519 and ML-DSA-65: hybrid signatures, used to authenticate identity bindings and Vault key envelopes.
 
-The Ed25519 key signs a **binding** of `(user_id, x25519_public, ed25519_public)`. The server stores and distributes this binding. Clients verify it, and pin the Ed25519 key, before trusting any public key coming from the server.
+Both signing keys sign a **binding** of `(user_id, x25519_public, mlkem_public, ed25519_public, ml_dsa_public)`. The server stores and distributes this binding. Clients verify both signatures and pin their combined fingerprint before trusting public keys from the server.
 
 ### Classes
 
@@ -270,10 +272,12 @@ Private keys never leave WASM memory. JavaScript only holds handles.
 
 - `Identity`: the user's private identity. Call `.free()` when done to wipe the secrets.
   - `x25519_public()`: Base64 public key.
+  - `mlkem_public()`: Base64 public key.
   - `ed25519_public()`: Base64 public key.
-  - `public_identity(userId)`: signed binding `{ userId, x25519Public, ed25519Public, signature }`.
+  - `ml_dsa_public()`: Base64 public key.
+  - `public_identity(userId)`: signed v2 binding including both signing public keys and the hybrid signature.
 - `PeerIdentity`: a remote identity that passed verification. It can only be obtained from `verify_peer_identity_wasm` or `self_peer_wasm`.
-  - `user_id()`, `x25519_public()`, `ed25519_public()`.
+  - `user_id()`, `x25519_public()`, `mlkem_public()`, `ed25519_public()`, `ml_dsa_public()`.
   - `status()`: `"pinned"` or `"first_use"`.
 
 ### `generate_identity_wasm()`
@@ -289,7 +293,7 @@ const publicIdentity = identity.public_identity(userId);
 
 ### `encrypt_identity_wasm(identity, encKey, userId)`
 
-Encrypts both private keys with an account or recovery `encKey`. The AAD binds the blob to the user and to both public keys.
+Encrypts all four private keys with an account or recovery `encKey`. The v2 AAD binds the blob to the user and all four public keys.
 
 ```typescript
 const encryptedIdentity = encrypt_identity_wasm(identity, encKey, userId);
@@ -299,7 +303,7 @@ const recoveryIdentity = encrypt_identity_wasm(identity, recoveryKeys.encKey, us
 Format:
 
 ```text
-[version: 1 byte][nonce: 24 bytes][ciphertext: 64 bytes + 16-byte tag]
+[v2: version 1 byte][nonce: 24 bytes][ciphertext: 160-byte identity plaintext + 16-byte tag]
 ```
 
 ### `decrypt_identity_wasm(encKey, ownIdentity, encryptedIdentity)`
@@ -310,27 +314,28 @@ Decrypts the identity and returns an `Identity`.
 const identity = decrypt_identity_wasm(encKey, ownPublicIdentity, encryptedIdentity);
 ```
 
-`ownPublicIdentity` (`{ userId, x25519Public, ed25519Public, signature }`) must come from **local storage**, not from a fresh server response. Decryption fails if the blob belongs to another user, was paired with other public keys, or does not match the expected public keys.
+`ownPublicIdentity` must come from **local storage**, not from a fresh server response. Decryption fails if the blob belongs to another user, was paired with other public keys, or does not match the expected public keys.
 
-### `verify_peer_identity_wasm(received, expectedUserId, pinnedEd25519?)`
+### `verify_peer_identity_wasm(received, expectedUserId, pinnedFingerprint?)`
 
 Verifies a public identity received from the server and returns a `PeerIdentity`.
 
 ```typescript
 const peer = verify_peer_identity_wasm(
-  { userId, x25519Public, ed25519Public, signature },
+  { protocolVersion, userId, x25519Public, mlkemPublic, ed25519Public, mlDsaPublic, signature },
   recipientId,
-  pinnedEd25519, // Base64 or undefined on first contact
+  pinnedFingerprint, // fingerprint_wasm result or undefined on first contact
 );
 ```
 
-It throws:
+The v2 signature contains `Ed25519 signature || ML-DSA-65 signature`. It throws:
 
 - `IDENTITY_MISMATCH` if the identity belongs to another user than `expectedUserId`.
-- `INVALID_SIGNATURE` if the binding signature is invalid.
-- `IDENTITY_KEY_CHANGED` if the Ed25519 key differs from the pinned one.
+- `INVALID_SIGNATURE` if either binding signature is invalid.
+- `IDENTITY_KEY_CHANGED` if the combined Ed25519 + ML-DSA fingerprint differs from the pinned one.
 
-On first contact `peer.status()` is `"first_use"`: show the fingerprint, then store `peer.ed25519_public()` as the pinned key.
+On first contact `peer.status()` is `"first_use"`: show `fingerprint_wasm(received)` and store its
+result as the pinned fingerprint. Pass that same value on subsequent calls to this function.
 
 ### `self_peer_wasm(identity, userId)`
 
@@ -338,11 +343,16 @@ Returns your own identity as a `PeerIdentity`, needed to wrap a Vault key for yo
 
 ### `fingerprint_wasm(publicIdentity)`
 
-Returns a fingerprint (SHA-256, hex, groups of 8 characters) covering `user_id` and the Ed25519 key. Compare it out of band (call, QR code, in person) to protect the first contact.
+Returns a fingerprint (SHA-256, hex, groups of 8 characters) covering `user_id` and both
+signing public keys. Compare it out of band (call, QR code, in person) to protect the first
+contact.
 
 ## Vault Key Sharing
 
-Vault keys are encrypted for a verified recipient with an ephemeral X25519 key pair, HKDF-SHA256 and XChaCha20-Poly1305, then **signed by the sender's Ed25519 key**. The derived key and the AAD are bound to the Vault, the sender, the recipient, the ephemeral public key and the recipient public key.
+Vault keys are encrypted for a verified recipient with ephemeral X25519 and ML-KEM-768 keys,
+HKDF-SHA256 and XChaCha20-Poly1305, then **signed by both sender keys**. The derived key and
+the AAD are bound to the Vault, the sender, the recipient, the ephemeral public key and the
+recipient public key.
 
 ### `encrypt_vault_key_wasm(sender, senderId, recipient, vaultId, vaultKey)`
 
@@ -363,10 +373,14 @@ Format:
 ```text
 [version: 1 byte]
 [ephemeral public key: 32 bytes]
+[ML-KEM ciphertext: 1,088 bytes]
 [nonce: 24 bytes]
-[signature: 64 bytes]
+[hybrid signature: 3,373 bytes]
 [ciphertext: 32-byte Vault key + 16-byte tag]
 ```
+
+The signature is verified before decryption. Any change to the envelope, the Vault, the sender
+or the recipient makes verification fail.
 
 ### `decrypt_vault_key_wasm(recipient, recipientId, sender, vaultId, wrappedVaultKey)`
 
@@ -379,8 +393,6 @@ const vaultKey = decrypt_vault_key_wasm(
   wrapped,
 );
 ```
-
-The signature is verified before decryption. Any change to the envelope, the Vault, the sender or the recipient makes it fail.
 
 ## TOTP
 
@@ -427,7 +439,7 @@ const identity = generate_identity_wasm();
 const publicIdentity = identity.public_identity(userId);
 
 // Send: userId, keys.authKey, recoveryKeys.authKey, salt, params,
-// publicIdentity (x25519Public, ed25519Public, signature),
+// publicIdentity (protocolVersion: 2, x25519Public, mlkemPublic, ed25519Public, mlDsaPublic, signature),
 // encrypt_identity_wasm(identity, keys.encKey, userId),
 // encrypt_identity_wasm(identity, recoveryKeys.encKey, userId)
 // Keep publicIdentity locally.
@@ -442,9 +454,9 @@ const identity = decrypt_identity_wasm(encKey, ownPublicIdentity, encryptedIdent
 ### Sharing a Vault
 
 ```typescript
-const peer = verify_peer_identity_wasm(identityFromServer, recipientId, pinnedEd25519);
+const peer = verify_peer_identity_wasm(identityFromServer, recipientId, pinnedFingerprint);
 if (peer.status() === "first_use") {
-  // show fingerprint_wasm(identityFromServer), then pin peer.ed25519_public()
+  // show and pin fingerprint_wasm(identityFromServer)
 }
 const wrapped = encrypt_vault_key_wasm(identity, myUserId, peer, vaultId, vaultKey);
 ```
@@ -452,7 +464,7 @@ const wrapped = encrypt_vault_key_wasm(identity, myUserId, peer, vaultId, vaultK
 ### Receiving a Vault
 
 ```typescript
-const senderPeer = verify_peer_identity_wasm(senderIdentityFromServer, senderId, pinnedSenderEd25519);
+const senderPeer = verify_peer_identity_wasm(senderIdentityFromServer, senderId, pinnedSenderFingerprint);
 const vaultKey = decrypt_vault_key_wasm(identity, myUserId, senderPeer, vaultId, wrapped);
 ```
 
@@ -463,28 +475,30 @@ Django may store public and encrypted protocol values, but should never receive:
 - The plaintext password
 - The Argon2 root key
 - `encKey`
-- The plaintext X25519 or Ed25519 private keys
+- The plaintext X25519, ML-KEM, Ed25519, or ML-DSA private keys
 - The plaintext Vault key
 - Plaintext Vault objects
 
 Django may store:
 
 - `authKey` and `recovery_auth_key` according to the authentication protocol
-- X25519 and Ed25519 public keys
-- The binding signature (`key_binding_signature`)
+- X25519, ML-KEM, Ed25519, and ML-DSA public keys
+- The binding signatures (both Ed25519 and ML-DSA)
 - Password salts and KDF parameters
-- Encrypted identity blobs (password and recovery copies, 105 bytes each)
-- Wrapped Vault keys (169 bytes) with `vault_id`, `sender_id`, `recipient_id`
+- Encrypted identity blobs (password and recovery copies, 201 bytes each)
+- Wrapped Vault keys (4,566 bytes) with `vault_id`, `sender_id`, `recipient_id`
 - Ciphertexts and object metadata
 
 Server-side rules:
 
 - The account `id` is chosen by the client, since the binding signature depends on it.
-- Public keys and the binding are immutable after registration, including during password change or reset.
+- Public keys and bindings are immutable after registration, including during password change or reset.
 - Expose identities through an endpoint addressed by user `id`, and let the client verify them with `verify_peer_identity_wasm`.
 - The server may verify the binding signature at registration as defense in depth, but clients must never rely on that check.
 
-Field names returned by Django are snake_case (`id`, `public_key`, `ed25519_public_key`, `key_binding_signature`). Convert them to `{ userId, x25519Public, ed25519Public, signature }` before calling WASM.
+Field names returned by Django are snake_case. Convert records to
+`{ protocolVersion, userId, x25519Public, mlkemPublic, ed25519Public, mlDsaPublic, signature }`
+before calling WASM.
 
 ## Security Notes
 
@@ -495,7 +509,7 @@ Field names returned by Django are snake_case (`id`, `public_key`, `ed25519_publ
 - Verify ciphertext authentication before using plaintext.
 - Bind ciphertexts to their Vault and object identifiers through AAD.
 - Reject unsupported protocol versions.
-- Always verify identities received from the server with `verify_peer_identity_wasm` before sharing or accepting a Vault key. Pin the Ed25519 key after first contact.
+- Always verify identities received from the server with `verify_peer_identity_wasm` before sharing or accepting a Vault key. Pin the combined Ed25519 + ML-DSA fingerprint after first contact and compare it out of band.
 - Trust on first use does not protect the very first contact against a malicious server. Compare fingerprints out of band for sensitive sharing.
 - There is no key rotation or revocation yet: a changed Ed25519 key always raises `IDENTITY_KEY_CHANGED` and needs an explicit re-approval flow in the UI.
 - When a peer is addressed by username, the server maps it to a user `id`. Only fingerprint comparison protects against a wrong mapping.

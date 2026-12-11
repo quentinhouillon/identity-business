@@ -1,9 +1,14 @@
 use argon2::{Algorithm, Argon2, Params, Version};
 use ed25519_dalek::{Signature, Signer, SigningKey, VerifyingKey};
 use hkdf::Hkdf;
+use ml_dsa::{
+    Keypair as MlDsaKeypair, MlDsa65, Seed as MlDsaSeed, Signature as MlDsaSignature,
+    Signer as MlDsaSigner, SigningKey as MlDsaSigningKey, Verifier as MlDsaVerifier,
+    VerifyingKey as MlDsaVerifyingKey,
+};
 use ml_kem::kem::Decapsulate;
 use ml_kem::{
-    B32, Ciphertext, Encoded, EncodedSizeUser, EncapsulateDeterministic, KemCore, MlKem768,
+    B32, Ciphertext, EncapsulateDeterministic, Encoded, EncodedSizeUser, KemCore, MlKem768,
 };
 use rand::{TryRng, rngs::SysRng};
 use sha2::{Digest, Sha256};
@@ -13,12 +18,15 @@ use zeroize::Zeroizing;
 use crate::crypto::crypto_error::CryptoError;
 
 pub const PROTOCOL_NAME: &[u8] = b"LAIR-VAULT";
-// Bumped: the public identity and the wrap format now include ML-KEM.
 pub const PROTOCOL_VERSION: u8 = 2;
 
 pub const KEY_SIZE: usize = 32;
 pub const SALT_SIZE: usize = 32;
-pub const SIGNATURE_SIZE: usize = 64;
+pub const ED25519_SIGNATURE_SIZE: usize = 64;
+pub const ML_DSA_SEED_SIZE: usize = 32;
+pub const ML_DSA_PUBLIC_SIZE: usize = 1952;
+pub const ML_DSA_SIGNATURE_SIZE: usize = 3309;
+pub const SIGNATURE_SIZE: usize = ED25519_SIGNATURE_SIZE + ML_DSA_SIGNATURE_SIZE;
 
 // ML-KEM-768 (FIPS 203). The private key is stored as its 64-byte seed (d || z).
 pub const MLKEM_SEED_SIZE: usize = 64;
@@ -71,13 +79,31 @@ pub fn encode(parts: &[&[u8]]) -> Result<Vec<u8>, CryptoError> {
 
 pub fn verify_signature(
     ed25519_public: &[u8; KEY_SIZE],
+    ml_dsa_public: &[u8; ML_DSA_PUBLIC_SIZE],
     message: &[u8],
-    signature: &[u8; SIGNATURE_SIZE],
+    signature: &[u8],
 ) -> Result<(), CryptoError> {
-    let vk = VerifyingKey::from_bytes(ed25519_public).map_err(|_| CryptoError::InvalidKey)?;
+    if signature.len() != SIGNATURE_SIZE {
+        return Err(CryptoError::InvalidSignature);
+    }
 
-    vk.verify_strict(message, &Signature::from_bytes(signature))
+    let vk = VerifyingKey::from_bytes(ed25519_public).map_err(|_| CryptoError::InvalidKey)?;
+    let ed_signature = Signature::from_slice(&signature[..ED25519_SIGNATURE_SIZE])
+        .map_err(|_| CryptoError::InvalidSignature)?;
+    vk.verify_strict(message, &ed_signature)
         .map_err(|_| CryptoError::InvalidSignature)
+        .and_then(|()| {
+            let encoded_vk =
+                ml_dsa::EncodedVerifyingKey::<MlDsa65>::try_from(ml_dsa_public.as_slice())
+                    .map_err(|_| CryptoError::InvalidKey)?;
+            let vk = MlDsaVerifyingKey::<MlDsa65>::decode(&encoded_vk);
+            let ml_signature =
+                MlDsaSignature::<MlDsa65>::try_from(&signature[ED25519_SIGNATURE_SIZE..])
+                    .map_err(|_| CryptoError::InvalidSignature)?;
+
+            vk.verify(message, &ml_signature)
+                .map_err(|_| CryptoError::InvalidSignature)
+        })
 }
 
 fn to_b32(bytes: &[u8]) -> Result<B32, CryptoError> {
@@ -217,8 +243,7 @@ fn mlkem_keypair_from_seed(
 /// Parses a peer encapsulation key and performs the FIPS 203 modulus check
 /// (re-encoding must give back the exact same bytes).
 fn parse_mlkem_public(bytes: &[u8; MLKEM_PUBLIC_SIZE]) -> Result<MlKemEk, CryptoError> {
-    let encoded =
-        Encoded::<MlKemEk>::try_from(&bytes[..]).map_err(|_| CryptoError::InvalidKey)?;
+    let encoded = Encoded::<MlKemEk>::try_from(&bytes[..]).map_err(|_| CryptoError::InvalidKey)?;
     let ek = MlKemEk::from_bytes(&encoded);
 
     if ek.as_bytes().as_slice() != &bytes[..] {
@@ -229,16 +254,19 @@ fn parse_mlkem_public(bytes: &[u8; MLKEM_PUBLIC_SIZE]) -> Result<MlKemEk, Crypto
 }
 
 // ---------------------------------------------------------------------------
-// Identity keys: X25519 + ML-KEM-768 (key agreement) + Ed25519 (signing)
+// Identity keys: X25519 + ML-KEM-768 + Ed25519 + ML-DSA-65
 // ---------------------------------------------------------------------------
 
 pub struct IdentityKeys {
     x25519_private: Zeroizing<[u8; KEY_SIZE]>,
     mlkem_seed: Zeroizing<[u8; MLKEM_SEED_SIZE]>,
     ed25519_seed: Zeroizing<[u8; KEY_SIZE]>,
+    ml_dsa_seed: Zeroizing<[u8; ML_DSA_SEED_SIZE]>,
+    ml_dsa_signing_key: MlDsaSigningKey<MlDsa65>,
     pub x25519_public: [u8; KEY_SIZE],
     pub mlkem_public: [u8; MLKEM_PUBLIC_SIZE],
     pub ed25519_public: [u8; KEY_SIZE],
+    pub ml_dsa_public: [u8; ML_DSA_PUBLIC_SIZE],
 }
 
 impl IdentityKeys {
@@ -246,12 +274,14 @@ impl IdentityKeys {
         let mut x25519_private = Zeroizing::new([0u8; KEY_SIZE]);
         let mut mlkem_seed = Zeroizing::new([0u8; MLKEM_SEED_SIZE]);
         let mut ed25519_seed = Zeroizing::new([0u8; KEY_SIZE]);
+        let mut ml_dsa_seed = Zeroizing::new([0u8; ML_DSA_SEED_SIZE]);
 
         fill_random(&mut *x25519_private, CryptoError::KeyGenerationFailed)?;
         fill_random(&mut *mlkem_seed, CryptoError::KeyGenerationFailed)?;
         fill_random(&mut *ed25519_seed, CryptoError::KeyGenerationFailed)?;
+        fill_random(&mut *ml_dsa_seed, CryptoError::KeyGenerationFailed)?;
 
-        Self::from_secrets(x25519_private, mlkem_seed, ed25519_seed)
+        Self::from_secrets(x25519_private, mlkem_seed, ed25519_seed, ml_dsa_seed)
     }
 
     /// Rebuilds an identity from decrypted secrets; public keys are recomputed.
@@ -259,6 +289,7 @@ impl IdentityKeys {
         x25519_private: Zeroizing<[u8; KEY_SIZE]>,
         mlkem_seed: Zeroizing<[u8; MLKEM_SEED_SIZE]>,
         ed25519_seed: Zeroizing<[u8; KEY_SIZE]>,
+        ml_dsa_seed: Zeroizing<[u8; ML_DSA_SEED_SIZE]>,
     ) -> Result<Self, CryptoError> {
         let x25519_public = PublicKey::from(&StaticSecret::from(*x25519_private)).to_bytes();
 
@@ -269,14 +300,21 @@ impl IdentityKeys {
         let ed25519_public = SigningKey::from_bytes(&ed25519_seed)
             .verifying_key()
             .to_bytes();
+        let mldsa_seed_value = to_mldsa_seed(&ml_dsa_seed)?;
+        let ml_dsa_signing_key = MlDsaSigningKey::<MlDsa65>::from_seed(&mldsa_seed_value);
+        let mut ml_dsa_public = [0u8; ML_DSA_PUBLIC_SIZE];
+        ml_dsa_public.copy_from_slice(ml_dsa_signing_key.verifying_key().encode().as_slice());
 
         Ok(Self {
             x25519_private,
             mlkem_seed,
             ed25519_seed,
+            ml_dsa_seed,
+            ml_dsa_signing_key,
             x25519_public,
             mlkem_public,
             ed25519_public,
+            ml_dsa_public,
         })
     }
 
@@ -293,15 +331,30 @@ impl IdentityKeys {
         &self.ed25519_seed
     }
 
+    pub fn ml_dsa_seed(&self) -> &[u8; ML_DSA_SEED_SIZE] {
+        &self.ml_dsa_seed
+    }
+
     fn mlkem_decapsulation_key(&self) -> Result<MlKemDk, CryptoError> {
         mlkem_keypair_from_seed(&self.mlkem_seed).map(|(dk, _)| dk)
     }
 
     pub fn sign(&self, message: &[u8]) -> [u8; SIGNATURE_SIZE] {
-        SigningKey::from_bytes(&self.ed25519_seed)
+        let ed_signature = SigningKey::from_bytes(&self.ed25519_seed)
             .sign(message)
-            .to_bytes()
+            .to_bytes();
+        let ml_signature = self.ml_dsa_signing_key.sign(message).encode();
+
+        let mut signature = [0u8; SIGNATURE_SIZE];
+        signature[..ED25519_SIGNATURE_SIZE].copy_from_slice(&ed_signature);
+        signature[ED25519_SIGNATURE_SIZE..].copy_from_slice(ml_signature.as_slice());
+        signature
     }
+}
+
+fn to_mldsa_seed(seed: &[u8; ML_DSA_SEED_SIZE]) -> Result<Zeroizing<MlDsaSeed>, CryptoError> {
+    let seed = MlDsaSeed::try_from(seed.as_slice()).map_err(|_| CryptoError::InvalidKey)?;
+    Ok(Zeroizing::new(seed))
 }
 
 // ---------------------------------------------------------------------------
@@ -311,11 +364,13 @@ impl IdentityKeys {
 /// What the server stores and distributes for a user.
 #[derive(Clone, Debug)]
 pub struct PublicIdentity {
+    pub protocol_version: u8,
     pub user_id: Vec<u8>,
     pub x25519_public: [u8; KEY_SIZE],
     pub mlkem_public: [u8; MLKEM_PUBLIC_SIZE],
     pub ed25519_public: [u8; KEY_SIZE],
-    pub signature: [u8; SIGNATURE_SIZE],
+    pub ml_dsa_public: [u8; ML_DSA_PUBLIC_SIZE],
+    pub signature: Vec<u8>,
 }
 
 fn binding_message(
@@ -323,6 +378,7 @@ fn binding_message(
     x25519_public: &[u8; KEY_SIZE],
     mlkem_public: &[u8; MLKEM_PUBLIC_SIZE],
     ed25519_public: &[u8; KEY_SIZE],
+    ml_dsa_public: &[u8; ML_DSA_PUBLIC_SIZE],
 ) -> Result<Vec<u8>, CryptoError> {
     encode(&[
         BINDING_CONTEXT,
@@ -331,6 +387,7 @@ fn binding_message(
         x25519_public,
         mlkem_public,
         ed25519_public,
+        ml_dsa_public,
     ])
 }
 
@@ -342,31 +399,49 @@ impl PublicIdentity {
             &identity.x25519_public,
             &identity.mlkem_public,
             &identity.ed25519_public,
+            &identity.ml_dsa_public,
         )?;
 
         Ok(Self {
+            protocol_version: PROTOCOL_VERSION,
             user_id: user_id.to_vec(),
             x25519_public: identity.x25519_public,
             mlkem_public: identity.mlkem_public,
             ed25519_public: identity.ed25519_public,
-            signature: identity.sign(&msg),
+            ml_dsa_public: identity.ml_dsa_public,
+            signature: identity.sign(&msg).to_vec(),
         })
     }
 
     fn verify_binding(&self) -> Result<(), CryptoError> {
+        if self.protocol_version != PROTOCOL_VERSION {
+            return Err(CryptoError::UnsupportedVersion);
+        }
         let msg = binding_message(
             &self.user_id,
             &self.x25519_public,
             &self.mlkem_public,
             &self.ed25519_public,
+            &self.ml_dsa_public,
         )?;
-        verify_signature(&self.ed25519_public, &msg, &self.signature)
+
+        verify_signature(
+            &self.ed25519_public,
+            &self.ml_dsa_public,
+            &msg,
+            &self.signature,
+        )
     }
 
     /// Fingerprint to compare out of band.
-    /// The ML-KEM and X25519 keys are covered transitively by the Ed25519 signature.
+    /// Both signing keys and the key-agreement keys are covered by the binding signature.
     pub fn fingerprint(&self) -> Result<String, CryptoError> {
-        let data = encode(&[FINGERPRINT_CONTEXT, &self.user_id, &self.ed25519_public])?;
+        let data = encode(&[
+            FINGERPRINT_CONTEXT,
+            &self.user_id,
+            &self.ed25519_public,
+            &self.ml_dsa_public,
+        ])?;
         let hex: String = Sha256::digest(&data)
             .iter()
             .map(|b| format!("{b:02x}"))
@@ -383,7 +458,7 @@ impl PublicIdentity {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TrustStatus {
-    /// Ed25519 key matches the locally pinned one.
+    /// The combined Ed25519 and ML-DSA fingerprint matches the locally pinned one.
     Pinned,
     /// First contact: the caller should pin the key.
     FirstUse,
@@ -396,6 +471,7 @@ pub struct VerifiedIdentity {
     x25519_public: [u8; KEY_SIZE],
     mlkem_public: [u8; MLKEM_PUBLIC_SIZE],
     ed25519_public: [u8; KEY_SIZE],
+    ml_dsa_public: [u8; ML_DSA_PUBLIC_SIZE],
 }
 
 impl VerifiedIdentity {
@@ -411,13 +487,16 @@ impl VerifiedIdentity {
     pub fn ed25519_public(&self) -> &[u8; KEY_SIZE] {
         &self.ed25519_public
     }
+    pub fn ml_dsa_public(&self) -> &[u8; ML_DSA_PUBLIC_SIZE] {
+        &self.ml_dsa_public
+    }
 }
 
 /// Must be called on every public identity received from the server.
 pub fn verify_peer_identity(
     received: &PublicIdentity,
     expected_user_id: &[u8],
-    pinned_ed25519: Option<&[u8; KEY_SIZE]>,
+    pinned_fingerprint: Option<&str>,
 ) -> Result<(VerifiedIdentity, TrustStatus), CryptoError> {
     if received.user_id != expected_user_id {
         return Err(CryptoError::IdentityMismatch);
@@ -428,8 +507,8 @@ pub fn verify_peer_identity(
     // Reject malformed ML-KEM keys up front (modulus check).
     parse_mlkem_public(&received.mlkem_public)?;
 
-    let status = match pinned_ed25519 {
-        Some(pinned) if pinned != &received.ed25519_public => {
+    let status = match pinned_fingerprint {
+        Some(pinned) if pinned != received.fingerprint()? => {
             return Err(CryptoError::IdentityKeyChanged);
         }
         Some(_) => TrustStatus::Pinned,
@@ -442,6 +521,7 @@ pub fn verify_peer_identity(
             x25519_public: received.x25519_public,
             mlkem_public: received.mlkem_public,
             ed25519_public: received.ed25519_public,
+            ml_dsa_public: received.ml_dsa_public,
         },
         status,
     ))

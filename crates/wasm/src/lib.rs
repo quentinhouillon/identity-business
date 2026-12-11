@@ -9,8 +9,7 @@ use helper::{
 
 use project_core::business::xposedornot_service;
 use project_core::import_export::json::{
-    export_json as core_export_json,
-    import_json as core_import_json,
+    export_json as core_export_json, import_json as core_import_json,
 };
 use project_core::{
     business::{
@@ -42,20 +41,24 @@ struct KdfParamsOut {
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct PublicIdentityOut {
+    protocol_version: u8,
     user_id: String,
     x25519_public: String,
     mlkem_public: String,
     ed25519_public: String,
+    ml_dsa_public: String,
     signature: String,
 }
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct PublicIdentityIn {
+    protocol_version: Option<u8>,
     user_id: String,
     x25519_public: String,
     mlkem_public: String,
     ed25519_public: String,
+    ml_dsa_public: String,
     signature: String,
 }
 
@@ -76,24 +79,37 @@ fn decode_mlkem_public(value: &str) -> Result<[u8; key::MLKEM_PUBLIC_SIZE], JsVa
         .map_err(|_| crypto_error(CryptoError::InvalidKey))
 }
 
+fn decode_mldsa_public(value: &str) -> Result<[u8; key::ML_DSA_PUBLIC_SIZE], JsValue> {
+    let bytes = decode_base64(value)?;
+
+    <[u8; key::ML_DSA_PUBLIC_SIZE]>::try_from(bytes.as_slice())
+        .map_err(|_| crypto_error(CryptoError::InvalidKey))
+}
+
 fn read_public_identity(value: JsValue) -> Result<key::PublicIdentity, JsValue> {
     let input: PublicIdentityIn = serde_wasm_bindgen::from_value(value).map_err(js_error)?;
+    let ml_dsa_public = decode_mldsa_public(&input.ml_dsa_public)?;
+    let protocol_version = input.protocol_version.unwrap_or(key::PROTOCOL_VERSION);
 
     Ok(key::PublicIdentity {
+        protocol_version,
         user_id: decode_uuid(&input.user_id, "user_id")?.to_vec(),
         x25519_public: decode_key(&input.x25519_public)?,
         mlkem_public: decode_mlkem_public(&input.mlkem_public)?,
         ed25519_public: decode_key(&input.ed25519_public)?,
+        ml_dsa_public,
         signature: decode_signature(&input.signature)?,
     })
 }
 
 fn public_identity_to_js(identity: &key::PublicIdentity) -> Result<JsValue, JsValue> {
     let out = PublicIdentityOut {
+        protocol_version: identity.protocol_version,
         user_id: encode_uuid(&identity.user_id)?,
         x25519_public: encode_base64(&identity.x25519_public),
         mlkem_public: encode_base64(&identity.mlkem_public),
         ed25519_public: encode_base64(&identity.ed25519_public),
+        ml_dsa_public: encode_base64(&identity.ml_dsa_public),
         signature: encode_base64(&identity.signature),
     };
 
@@ -105,9 +121,7 @@ fn public_identity_to_js(identity: &key::PublicIdentity) -> Result<JsValue, JsVa
 /* -------------------------------------------------------------------------- */
 
 #[wasm_bindgen]
-pub async fn check_passwords_wasm(
-    passwords: Vec<String>,
-) -> Result<JsValue, JsValue> {
+pub async fn check_passwords_wasm(passwords: Vec<String>) -> Result<JsValue, JsValue> {
     let results = have_i_been_pwned_service::check_passwords(passwords)
         .await
         .map_err(js_error)?;
@@ -116,9 +130,7 @@ pub async fn check_passwords_wasm(
 }
 
 #[wasm_bindgen]
-pub async fn check_identifiers_wasm(
-    identifiers: Vec<String>
-) -> Result<JsValue, JsValue> {
+pub async fn check_identifiers_wasm(identifiers: Vec<String>) -> Result<JsValue, JsValue> {
     let result = xposedornot_service::check_identifiers(identifiers)
         .await
         .map_err(js_error)?;
@@ -131,10 +143,7 @@ pub async fn check_identifiers_wasm(
 /* -------------------------------------------------------------------------- */
 
 #[wasm_bindgen]
-pub fn dfs_wasm(
-    edges_json: &str,
-    start_id: &str,
-) -> Result<JsValue, JsValue> {
+pub fn dfs_wasm(edges_json: &str, start_id: &str) -> Result<JsValue, JsValue> {
     let edges: Vec<Edge> = serde_json::from_str(edges_json).map_err(js_error)?;
     let start_id = Uuid::parse_str(start_id).map_err(js_error)?;
 
@@ -146,10 +155,7 @@ pub fn dfs_wasm(
 }
 
 #[wasm_bindgen]
-pub fn spof_wasm(
-    edges_json: &str,
-    start_id: &str,
-) -> Result<JsValue, JsValue> {
+pub fn spof_wasm(edges_json: &str, start_id: &str) -> Result<JsValue, JsValue> {
     let edges: Vec<Edge> = serde_json::from_str(edges_json).map_err(js_error)?;
     let start_id = Uuid::parse_str(start_id).map_err(js_error)?;
 
@@ -245,8 +251,8 @@ pub fn derive_account_keys_wasm(
         lanes,
     };
 
-    let keys = key::derive_account_keys(master_password.as_bytes(), &salt, kdf)
-        .map_err(crypto_error)?;
+    let keys =
+        key::derive_account_keys(master_password.as_bytes(), &salt, kdf).map_err(crypto_error)?;
 
     account_keys_to_js(&keys)
 }
@@ -284,7 +290,7 @@ pub fn generate_vault_key_wasm() -> Result<String, JsValue> {
 }
 
 /* -------------------------------------------------------------------------- */
-/* Identity (X25519 + ML-KEM-768 + Ed25519)                                   */
+/* Identity (X25519 + ML-KEM-768 + Ed25519 + ML-DSA-65)                       */
 /* -------------------------------------------------------------------------- */
 
 /// Handle to the private identity. Secrets stay inside WASM memory.
@@ -308,13 +314,16 @@ impl Identity {
         encode_base64(&self.inner.ed25519_public)
     }
 
-    /// Signed binding { userId, x25519Public, mlkemPublic, ed25519Public, signature }
+    pub fn ml_dsa_public(&self) -> String {
+        encode_base64(&self.inner.ml_dsa_public)
+    }
+
+    /// Signed binding with Ed25519 and ML-DSA signatures.
     /// to send to the server at registration.
     pub fn public_identity(&self, user_id: &str) -> Result<JsValue, JsValue> {
         let user_id = decode_uuid(user_id, "user_id")?;
 
-        let public =
-            key::PublicIdentity::sign(&self.inner, &user_id).map_err(crypto_error)?;
+        let public = key::PublicIdentity::sign(&self.inner, &user_id).map_err(crypto_error)?;
 
         public_identity_to_js(&public)
     }
@@ -341,10 +350,14 @@ impl PeerIdentity {
         encode_base64(self.inner.mlkem_public())
     }
 
-    /// Store this value to pin the peer.
-    /// Pinning Ed25519 is enough: it signs the X25519 and ML-KEM keys.
+    /// Store this value to help identify the peer. Pin `fingerprint_wasm` instead.
+    /// The binding is authenticated by both Ed25519 and ML-DSA.
     pub fn ed25519_public(&self) -> String {
         encode_base64(self.inner.ed25519_public())
+    }
+
+    pub fn ml_dsa_public(&self) -> String {
+        encode_base64(self.inner.ml_dsa_public())
     }
 
     /// "pinned" or "first_use".
@@ -373,14 +386,14 @@ pub fn encrypt_identity_wasm(
     let enc_key = decode_key(enc_key)?;
     let user_id = decode_uuid(user_id, "user_id")?;
 
-    let encrypted = crypto::encrypt_identity(&enc_key, &identity.inner, &user_id)
-        .map_err(crypto_error)?;
+    let encrypted =
+        crypto::encrypt_identity(&enc_key, &identity.inner, &user_id).map_err(crypto_error)?;
 
     Ok(encode_base64(&encrypted))
 }
 
 /// `own_identity` must come from local storage, not from a fresh server reply.
-/// Expected shape: { userId, x25519Public, mlkemPublic, ed25519Public, signature }.
+/// Expected shape includes both signing keys and protocol version 2.
 #[wasm_bindgen]
 pub fn decrypt_identity_wasm(
     enc_key: &str,
@@ -391,8 +404,8 @@ pub fn decrypt_identity_wasm(
     let own_identity = read_public_identity(own_identity)?;
     let encrypted = decode_base64(encrypted_identity)?;
 
-    let inner = crypto::decrypt_identity(&enc_key, &own_identity, &encrypted)
-        .map_err(crypto_error)?;
+    let inner =
+        crypto::decrypt_identity(&enc_key, &own_identity, &encrypted).map_err(crypto_error)?;
 
     Ok(Identity { inner })
 }
@@ -403,14 +416,13 @@ pub fn decrypt_identity_wasm(
 pub fn verify_peer_identity_wasm(
     received: JsValue,
     expected_user_id: &str,
-    pinned_ed25519: Option<String>,
+    pinned_fingerprint: Option<String>,
 ) -> Result<PeerIdentity, JsValue> {
     let received = read_public_identity(received)?;
     let expected_user_id = decode_uuid(expected_user_id, "user_id")?;
-    let pinned = pinned_ed25519.as_deref().map(decode_key).transpose()?;
 
     let (inner, status) =
-        key::verify_peer_identity(&received, &expected_user_id, pinned.as_ref())
+        key::verify_peer_identity(&received, &expected_user_id, pinned_fingerprint.as_deref())
             .map_err(crypto_error)?;
 
     Ok(PeerIdentity { inner, status })
@@ -423,12 +435,9 @@ pub fn self_peer_wasm(identity: &Identity, user_id: &str) -> Result<PeerIdentity
 
     let public = key::PublicIdentity::sign(&identity.inner, &user_id).map_err(crypto_error)?;
 
-    let (inner, status) = key::verify_peer_identity(
-        &public,
-        &user_id,
-        Some(&identity.inner.ed25519_public),
-    )
-    .map_err(crypto_error)?;
+    let fingerprint = public.fingerprint().map_err(crypto_error)?;
+    let (inner, status) =
+        key::verify_peer_identity(&public, &user_id, Some(&fingerprint)).map_err(crypto_error)?;
 
     Ok(PeerIdentity { inner, status })
 }
@@ -507,10 +516,7 @@ pub fn decrypt_vault_key_wasm(
 /* -------------------------------------------------------------------------- */
 
 #[wasm_bindgen]
-pub fn get_totp_code(
-    node: JsValue,
-    timestamp: u64,
-) -> Result<String, JsValue> {
+pub fn get_totp_code(node: JsValue, timestamp: u64) -> Result<String, JsValue> {
     let node: Node = serde_wasm_bindgen::from_value(node).map_err(js_error)?;
 
     totp::generate_code(&node.totp, timestamp).map_err(js_error)
@@ -530,8 +536,7 @@ pub fn export_json(
     let vault: Vault = serde_wasm_bindgen::from_value(vault).map_err(js_error)?;
     let nodes: Vec<Node> = serde_wasm_bindgen::from_value(nodes).map_err(js_error)?;
     let edges: Vec<Edge> = serde_wasm_bindgen::from_value(edges).map_err(js_error)?;
-    let history: Vec<History> =
-        serde_wasm_bindgen::from_value(history).map_err(js_error)?;
+    let history: Vec<History> = serde_wasm_bindgen::from_value(history).map_err(js_error)?;
 
     let data = core_export_json(&vault, &nodes, &edges, &history).map_err(js_error)?;
 
@@ -542,8 +547,7 @@ pub fn export_json(
 pub fn import_json(data: &str) -> Result<JsValue, JsValue> {
     let data = decode_base64(data)?;
 
-    let bundle = core_import_json(&data)
-        .map_err(|error| js_error(format!("{error:?}")))?;
+    let bundle = core_import_json(&data).map_err(|error| js_error(format!("{error:?}")))?;
 
     serde_wasm_bindgen::to_value(&bundle).map_err(js_error)
 }

@@ -8,9 +8,10 @@ use zeroize::Zeroizing;
 use crate::crypto::{
     crypto_error::CryptoError,
     key::{
-        HybridCiphertext, IdentityKeys, KEY_SIZE, MLKEM_CIPHERTEXT_SIZE, MLKEM_PUBLIC_SIZE,
-        MLKEM_SEED_SIZE, PROTOCOL_NAME, PROTOCOL_VERSION, PublicIdentity, SIGNATURE_SIZE,
-        VerifiedIdentity, encode, hybrid_decapsulate, hybrid_encapsulate, verify_signature,
+        HybridCiphertext, IdentityKeys, KEY_SIZE, ML_DSA_SEED_SIZE, MLKEM_CIPHERTEXT_SIZE,
+        MLKEM_PUBLIC_SIZE, MLKEM_SEED_SIZE, PROTOCOL_NAME, PROTOCOL_VERSION, PublicIdentity,
+        SIGNATURE_SIZE, VerifiedIdentity, encode, hybrid_decapsulate, hybrid_encapsulate,
+        verify_signature,
     },
 };
 
@@ -29,8 +30,8 @@ const TAG_SIZE: usize = 16;
 // version + nonce + tag
 const MIN_DATA_SIZE: usize = 1 + NONCE_SIZE + TAG_SIZE;
 
-// Identity plaintext: x25519 private || ML-KEM seed || ed25519 seed
-const IDENTITY_PLAINTEXT_SIZE: usize = KEY_SIZE + MLKEM_SEED_SIZE + KEY_SIZE;
+// Identity plaintext: x25519 private || ML-KEM seed || Ed25519 seed || ML-DSA seed
+const IDENTITY_PLAINTEXT_SIZE: usize = KEY_SIZE + MLKEM_SEED_SIZE + KEY_SIZE + ML_DSA_SEED_SIZE;
 
 // version + nonce + identity plaintext + tag
 pub const IDENTITY_BLOB_SIZE: usize = 1 + NONCE_SIZE + IDENTITY_PLAINTEXT_SIZE + TAG_SIZE;
@@ -202,6 +203,7 @@ fn identity_blob_aad(
     x25519_public: &[u8; KEY_SIZE],
     mlkem_public: &[u8; MLKEM_PUBLIC_SIZE],
     ed25519_public: &[u8; KEY_SIZE],
+    ml_dsa_public: &[u8; crate::crypto::key::ML_DSA_PUBLIC_SIZE],
 ) -> Result<Vec<u8>, CryptoError> {
     encode(&[
         IDENTITY_BLOB_CONTEXT,
@@ -210,12 +212,13 @@ fn identity_blob_aad(
         x25519_public,
         mlkem_public,
         ed25519_public,
+        ml_dsa_public,
     ])
 }
 
 /// Output: version || nonce || ciphertext + tag.
-/// Plaintext: x25519 private || ML-KEM seed || ed25519 seed.
-/// The AAD binds the blob to the user and to the three public keys.
+/// Plaintext: x25519 private || ML-KEM seed || Ed25519 seed || ML-DSA seed.
+/// The AAD binds the blob to the user and to its public keys.
 pub fn encrypt_identity(
     enc_key: &[u8; KEY_SIZE],
     identity: &IdentityKeys,
@@ -226,12 +229,16 @@ pub fn encrypt_identity(
         &identity.x25519_public,
         &identity.mlkem_public,
         &identity.ed25519_public,
+        &identity.ml_dsa_public,
     )?;
 
     let mut plaintext = Zeroizing::new([0u8; IDENTITY_PLAINTEXT_SIZE]);
     plaintext[..KEY_SIZE].copy_from_slice(identity.x25519_private());
     plaintext[KEY_SIZE..KEY_SIZE + MLKEM_SEED_SIZE].copy_from_slice(identity.mlkem_seed());
-    plaintext[KEY_SIZE + MLKEM_SEED_SIZE..].copy_from_slice(identity.ed25519_seed());
+    let ed25519_seed_start = KEY_SIZE + MLKEM_SEED_SIZE;
+    plaintext[ed25519_seed_start..ed25519_seed_start + KEY_SIZE]
+        .copy_from_slice(identity.ed25519_seed());
+    plaintext[ed25519_seed_start + KEY_SIZE..].copy_from_slice(identity.ml_dsa_seed());
 
     let (nonce, ciphertext) = aead_seal(enc_key, &*plaintext, &aad)?;
 
@@ -249,11 +256,15 @@ pub fn decrypt_identity(
     own_identity: &PublicIdentity,
     blob: &[u8],
 ) -> Result<IdentityKeys, CryptoError> {
+    let protocol_version = *blob.first().ok_or(CryptoError::DecryptionFailed)?;
+    if protocol_version != PROTOCOL_VERSION {
+        return Err(CryptoError::UnsupportedVersion);
+    }
     if blob.len() != IDENTITY_BLOB_SIZE {
         return Err(CryptoError::DecryptionFailed);
     }
-    if blob[0] != PROTOCOL_VERSION {
-        return Err(CryptoError::UnsupportedVersion);
+    if own_identity.protocol_version != protocol_version {
+        return Err(CryptoError::IdentityMismatch);
     }
 
     let nonce: [u8; NONCE_SIZE] = to_array(&blob[1..1 + NONCE_SIZE])?;
@@ -263,6 +274,7 @@ pub fn decrypt_identity(
         &own_identity.x25519_public,
         &own_identity.mlkem_public,
         &own_identity.ed25519_public,
+        &own_identity.ml_dsa_public,
     )?;
 
     let plaintext = aead_open(enc_key, &nonce, &blob[1 + NONCE_SIZE..], &aad)?;
@@ -274,15 +286,20 @@ pub fn decrypt_identity(
     let mut x25519_private = Zeroizing::new([0u8; KEY_SIZE]);
     let mut mlkem_seed = Zeroizing::new([0u8; MLKEM_SEED_SIZE]);
     let mut ed25519_seed = Zeroizing::new([0u8; KEY_SIZE]);
+    let mut ml_dsa_seed = Zeroizing::new([0u8; ML_DSA_SEED_SIZE]);
+    let ed25519_seed_start = KEY_SIZE + MLKEM_SEED_SIZE;
     x25519_private.copy_from_slice(&plaintext[..KEY_SIZE]);
     mlkem_seed.copy_from_slice(&plaintext[KEY_SIZE..KEY_SIZE + MLKEM_SEED_SIZE]);
-    ed25519_seed.copy_from_slice(&plaintext[KEY_SIZE + MLKEM_SEED_SIZE..]);
+    ed25519_seed.copy_from_slice(&plaintext[ed25519_seed_start..ed25519_seed_start + KEY_SIZE]);
+    ml_dsa_seed.copy_from_slice(&plaintext[ed25519_seed_start + KEY_SIZE..]);
 
-    let identity = IdentityKeys::from_secrets(x25519_private, mlkem_seed, ed25519_seed)?;
+    let identity =
+        IdentityKeys::from_secrets(x25519_private, mlkem_seed, ed25519_seed, ml_dsa_seed)?;
 
     if identity.x25519_public != own_identity.x25519_public
         || identity.mlkem_public != own_identity.mlkem_public
         || identity.ed25519_public != own_identity.ed25519_public
+        || own_identity.ml_dsa_public != identity.ml_dsa_public
     {
         return Err(CryptoError::IdentityMismatch);
     }
@@ -296,22 +313,24 @@ pub fn decrypt_identity(
 
 #[derive(Clone, Debug)]
 pub struct WrappedVaultKey {
+    pub protocol_version: u8,
     pub vault_id: Vec<u8>,
     pub sender_id: Vec<u8>,
     pub recipient_id: Vec<u8>,
     pub kem: HybridCiphertext,
     pub nonce: [u8; NONCE_SIZE],
     pub ciphertext: Vec<u8>,
-    pub signature: [u8; SIGNATURE_SIZE],
+    pub signature: Vec<u8>,
 }
 
 impl WrappedVaultKey {
     /// Layout: version || x25519 ephemeral public || ML-KEM ciphertext
-    ///         || nonce || signature || ciphertext.
+    ///         || nonce || (Ed25519 || ML-DSA signature) || ciphertext.
     /// IDs are stored separately by the server.
     pub fn to_bytes(&self) -> Vec<u8> {
-        let mut out = Vec::with_capacity(WRAPPED_VAULT_KEY_SIZE);
-        out.push(PROTOCOL_VERSION);
+        let mut out =
+            Vec::with_capacity(WRAP_SIG_START + self.signature.len() + self.ciphertext.len());
+        out.push(self.protocol_version);
         out.extend_from_slice(&self.kem.x25519_ephemeral_public);
         out.extend_from_slice(&self.kem.mlkem_ciphertext);
         out.extend_from_slice(&self.nonce);
@@ -326,14 +345,16 @@ impl WrappedVaultKey {
         recipient_id: &[u8],
         bytes: &[u8],
     ) -> Result<Self, CryptoError> {
+        let protocol_version = *bytes.first().ok_or(CryptoError::DecryptionFailed)?;
+        if protocol_version != PROTOCOL_VERSION {
+            return Err(CryptoError::UnsupportedVersion);
+        }
         if bytes.len() != WRAPPED_VAULT_KEY_SIZE {
             return Err(CryptoError::DecryptionFailed);
         }
-        if bytes[0] != PROTOCOL_VERSION {
-            return Err(CryptoError::UnsupportedVersion);
-        }
 
         Ok(Self {
+            protocol_version,
             vault_id: vault_id.to_vec(),
             sender_id: sender_id.to_vec(),
             recipient_id: recipient_id.to_vec(),
@@ -342,13 +363,14 @@ impl WrappedVaultKey {
                 mlkem_ciphertext: to_array(&bytes[WRAP_MLKEM_CT_START..WRAP_NONCE_START])?,
             },
             nonce: to_array(&bytes[WRAP_NONCE_START..WRAP_SIG_START])?,
-            signature: to_array(&bytes[WRAP_SIG_START..WRAP_CT_START])?,
+            signature: bytes[WRAP_SIG_START..WRAP_CT_START].to_vec(),
             ciphertext: bytes[WRAP_CT_START..].to_vec(),
         })
     }
 }
 
 fn wrap_aad(
+    protocol_version: u8,
     vault_id: &[u8],
     sender_id: &[u8],
     recipient_id: &[u8],
@@ -356,6 +378,9 @@ fn wrap_aad(
     recipient_x25519_public: &[u8; KEY_SIZE],
     recipient_mlkem_public: &[u8; MLKEM_PUBLIC_SIZE],
 ) -> Result<Vec<u8>, CryptoError> {
+    if protocol_version != PROTOCOL_VERSION {
+        return Err(CryptoError::UnsupportedVersion);
+    }
     encode(&[
         WRAP_AAD_CONTEXT,
         &[PROTOCOL_VERSION],
@@ -370,10 +395,14 @@ fn wrap_aad(
 }
 
 fn wrap_signed_message(
+    protocol_version: u8,
     aad: &[u8],
     nonce: &[u8; NONCE_SIZE],
     ciphertext: &[u8],
 ) -> Result<Vec<u8>, CryptoError> {
+    if protocol_version != PROTOCOL_VERSION {
+        return Err(CryptoError::UnsupportedVersion);
+    }
     encode(&[WRAP_SIGNATURE_CONTEXT, aad, nonce, ciphertext])
 }
 
@@ -388,6 +417,7 @@ pub fn encrypt_vault_key(
     let (kem, aead_key) = hybrid_encapsulate(recipient, vault_id, sender_id)?;
 
     let aad = wrap_aad(
+        PROTOCOL_VERSION,
         vault_id,
         sender_id,
         recipient.user_id(),
@@ -399,17 +429,18 @@ pub fn encrypt_vault_key(
     let (nonce, ciphertext) = aead_seal(&aead_key, vault_key, &aad)?;
 
     // The signature covers the AAD, so it also covers both KEM ciphertexts.
-    let msg = wrap_signed_message(&aad, &nonce, &ciphertext)?;
+    let msg = wrap_signed_message(PROTOCOL_VERSION, &aad, &nonce, &ciphertext)?;
     let signature = sender.sign(&msg);
 
     Ok(WrappedVaultKey {
+        protocol_version: PROTOCOL_VERSION,
         vault_id: vault_id.to_vec(),
         sender_id: sender_id.to_vec(),
         recipient_id: recipient.user_id().to_vec(),
         kem,
         nonce,
         ciphertext,
-        signature,
+        signature: signature.to_vec(),
     })
 }
 
@@ -429,6 +460,7 @@ pub fn decrypt_vault_key(
     }
 
     let aad = wrap_aad(
+        wrapped.protocol_version,
         &wrapped.vault_id,
         &wrapped.sender_id,
         &wrapped.recipient_id,
@@ -438,8 +470,18 @@ pub fn decrypt_vault_key(
     )?;
 
     // Verify the signature before any decapsulation work.
-    let msg = wrap_signed_message(&aad, &wrapped.nonce, &wrapped.ciphertext)?;
-    verify_signature(sender.ed25519_public(), &msg, &wrapped.signature)?;
+    let msg = wrap_signed_message(
+        wrapped.protocol_version,
+        &aad,
+        &wrapped.nonce,
+        &wrapped.ciphertext,
+    )?;
+    verify_signature(
+        sender.ed25519_public(),
+        sender.ml_dsa_public(),
+        &msg,
+        &wrapped.signature,
+    )?;
 
     let aead_key = hybrid_decapsulate(
         recipient,

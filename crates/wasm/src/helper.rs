@@ -1,6 +1,7 @@
 use base64::{engine::general_purpose::STANDARD, Engine as _};
 
 use project_core::crypto::crypto_error::CryptoError;
+use project_core::crypto::key::SIGNATURE_SIZE;
 use serde::Serialize;
 use uuid::Uuid;
 use wasm_bindgen::JsValue;
@@ -61,8 +62,15 @@ pub fn decode_key(value: &str) -> Result<[u8; 32], JsValue> {
     decode_fixed::<32>(value, "key")
 }
 
-pub fn decode_signature(value: &str) -> Result<[u8; 64], JsValue> {
-    decode_fixed::<64>(value, "signature")
+pub fn decode_signature(value: &str) -> Result<Vec<u8>, JsValue> {
+    let signature = decode_base64(value)?;
+    if signature.len() == SIGNATURE_SIZE {
+        Ok(signature)
+    } else {
+        Err(input_error(&format!(
+            "Signature must decode to {SIGNATURE_SIZE} bytes"
+        )))
+    }
 }
 
 pub fn decode_uuid(value: &str, field: &str) -> Result<[u8; 16], JsValue> {
