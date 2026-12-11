@@ -1,6 +1,10 @@
 use argon2::{Algorithm, Argon2, Params, Version};
 use ed25519_dalek::{Signature, Signer, SigningKey, VerifyingKey};
 use hkdf::Hkdf;
+use ml_kem::kem::Decapsulate;
+use ml_kem::{
+    B32, Ciphertext, Encoded, EncodedSizeUser, EncapsulateDeterministic, KemCore, MlKem768,
+};
 use rand::{TryRng, rngs::SysRng};
 use sha2::{Digest, Sha256};
 use x25519_dalek::{PublicKey, StaticSecret};
@@ -9,11 +13,20 @@ use zeroize::Zeroizing;
 use crate::crypto::crypto_error::CryptoError;
 
 pub const PROTOCOL_NAME: &[u8] = b"LAIR-VAULT";
-pub const PROTOCOL_VERSION: u8 = 1;
+// Bumped: the public identity and the wrap format now include ML-KEM.
+pub const PROTOCOL_VERSION: u8 = 2;
 
 pub const KEY_SIZE: usize = 32;
 pub const SALT_SIZE: usize = 32;
 pub const SIGNATURE_SIZE: usize = 64;
+
+// ML-KEM-768 (FIPS 203). The private key is stored as its 64-byte seed (d || z).
+pub const MLKEM_SEED_SIZE: usize = 64;
+pub const MLKEM_PUBLIC_SIZE: usize = 1184;
+pub const MLKEM_CIPHERTEXT_SIZE: usize = 1088;
+
+type MlKemEk = <MlKem768 as KemCore>::EncapsulationKey;
+type MlKemDk = <MlKem768 as KemCore>::DecapsulationKey;
 
 const ARGON2_MEMORY_KIB: u32 = 128 * 1024;
 const ARGON2_ITERATIONS: u32 = 4;
@@ -29,8 +42,9 @@ const AUTH_KEY_INFO: &[u8] = b"LAIR-VAULT/auth/v1";
 const RECOVERY_ENC_KEY_INFO: &[u8] = b"LAIR-VAULT/recovery-enc/v1";
 const RECOVERY_AUTH_KEY_INFO: &[u8] = b"LAIR-VAULT/recovery-auth/v1";
 
-const X25519_WRAP_CONTEXT: &[u8] = b"LAIR-VAULT/x25519-vault-key-wrap/v1";
-const BINDING_CONTEXT: &[u8] = b"LAIR-VAULT/identity-binding/v1";
+const HYBRID_WRAP_CONTEXT: &[u8] = b"LAIR-VAULT/x25519-mlkem768-vault-key-wrap/v2";
+const HYBRID_SUITE_ID: u8 = 0x02;
+const BINDING_CONTEXT: &[u8] = b"LAIR-VAULT/identity-binding/v2";
 const FINGERPRINT_CONTEXT: &[u8] = b"LAIR-VAULT/fingerprint/v1";
 
 // ---------------------------------------------------------------------------
@@ -64,6 +78,10 @@ pub fn verify_signature(
 
     vk.verify_strict(message, &Signature::from_bytes(signature))
         .map_err(|_| CryptoError::InvalidSignature)
+}
+
+fn to_b32(bytes: &[u8]) -> Result<B32, CryptoError> {
+    B32::try_from(bytes).map_err(|_| CryptoError::InvalidKey)
 }
 
 // ---------------------------------------------------------------------------
@@ -184,51 +202,99 @@ pub fn generate_vault_key() -> Result<Zeroizing<[u8; KEY_SIZE]>, CryptoError> {
 }
 
 // ---------------------------------------------------------------------------
-// Identity keys: X25519 (key agreement) + Ed25519 (signing)
+// ML-KEM-768 helpers
+// ---------------------------------------------------------------------------
+
+/// Deterministic key generation from the 64-byte seed (d || z), FIPS 203 §7.1.
+fn mlkem_keypair_from_seed(
+    seed: &[u8; MLKEM_SEED_SIZE],
+) -> Result<(MlKemDk, MlKemEk), CryptoError> {
+    let d = to_b32(&seed[..32])?;
+    let z = to_b32(&seed[32..])?;
+    Ok(MlKem768::generate_deterministic(&d, &z))
+}
+
+/// Parses a peer encapsulation key and performs the FIPS 203 modulus check
+/// (re-encoding must give back the exact same bytes).
+fn parse_mlkem_public(bytes: &[u8; MLKEM_PUBLIC_SIZE]) -> Result<MlKemEk, CryptoError> {
+    let encoded =
+        Encoded::<MlKemEk>::try_from(&bytes[..]).map_err(|_| CryptoError::InvalidKey)?;
+    let ek = MlKemEk::from_bytes(&encoded);
+
+    if ek.as_bytes().as_slice() != &bytes[..] {
+        return Err(CryptoError::InvalidKey);
+    }
+
+    Ok(ek)
+}
+
+// ---------------------------------------------------------------------------
+// Identity keys: X25519 + ML-KEM-768 (key agreement) + Ed25519 (signing)
 // ---------------------------------------------------------------------------
 
 pub struct IdentityKeys {
     x25519_private: Zeroizing<[u8; KEY_SIZE]>,
+    mlkem_seed: Zeroizing<[u8; MLKEM_SEED_SIZE]>,
     ed25519_seed: Zeroizing<[u8; KEY_SIZE]>,
     pub x25519_public: [u8; KEY_SIZE],
+    pub mlkem_public: [u8; MLKEM_PUBLIC_SIZE],
     pub ed25519_public: [u8; KEY_SIZE],
 }
 
 impl IdentityKeys {
     pub fn generate() -> Result<Self, CryptoError> {
         let mut x25519_private = Zeroizing::new([0u8; KEY_SIZE]);
+        let mut mlkem_seed = Zeroizing::new([0u8; MLKEM_SEED_SIZE]);
         let mut ed25519_seed = Zeroizing::new([0u8; KEY_SIZE]);
 
         fill_random(&mut *x25519_private, CryptoError::KeyGenerationFailed)?;
+        fill_random(&mut *mlkem_seed, CryptoError::KeyGenerationFailed)?;
         fill_random(&mut *ed25519_seed, CryptoError::KeyGenerationFailed)?;
 
-        Ok(Self::from_secrets(x25519_private, ed25519_seed))
+        Self::from_secrets(x25519_private, mlkem_seed, ed25519_seed)
     }
 
     /// Rebuilds an identity from decrypted secrets; public keys are recomputed.
     pub fn from_secrets(
         x25519_private: Zeroizing<[u8; KEY_SIZE]>,
+        mlkem_seed: Zeroizing<[u8; MLKEM_SEED_SIZE]>,
         ed25519_seed: Zeroizing<[u8; KEY_SIZE]>,
-    ) -> Self {
+    ) -> Result<Self, CryptoError> {
         let x25519_public = PublicKey::from(&StaticSecret::from(*x25519_private)).to_bytes();
+
+        let (_dk, ek) = mlkem_keypair_from_seed(&mlkem_seed)?;
+        let mut mlkem_public = [0u8; MLKEM_PUBLIC_SIZE];
+        mlkem_public.copy_from_slice(ek.as_bytes().as_slice());
+
         let ed25519_public = SigningKey::from_bytes(&ed25519_seed)
             .verifying_key()
             .to_bytes();
 
-        Self {
+        Ok(Self {
             x25519_private,
+            mlkem_seed,
             ed25519_seed,
             x25519_public,
+            mlkem_public,
             ed25519_public,
-        }
+        })
     }
 
     pub fn x25519_private(&self) -> &[u8; KEY_SIZE] {
         &self.x25519_private
     }
 
+    /// 64-byte seed to encrypt and store alongside the other secrets.
+    pub fn mlkem_seed(&self) -> &[u8; MLKEM_SEED_SIZE] {
+        &self.mlkem_seed
+    }
+
     pub fn ed25519_seed(&self) -> &[u8; KEY_SIZE] {
         &self.ed25519_seed
+    }
+
+    fn mlkem_decapsulation_key(&self) -> Result<MlKemDk, CryptoError> {
+        mlkem_keypair_from_seed(&self.mlkem_seed).map(|(dk, _)| dk)
     }
 
     pub fn sign(&self, message: &[u8]) -> [u8; SIGNATURE_SIZE] {
@@ -247,6 +313,7 @@ impl IdentityKeys {
 pub struct PublicIdentity {
     pub user_id: Vec<u8>,
     pub x25519_public: [u8; KEY_SIZE],
+    pub mlkem_public: [u8; MLKEM_PUBLIC_SIZE],
     pub ed25519_public: [u8; KEY_SIZE],
     pub signature: [u8; SIGNATURE_SIZE],
 }
@@ -254,6 +321,7 @@ pub struct PublicIdentity {
 fn binding_message(
     user_id: &[u8],
     x25519_public: &[u8; KEY_SIZE],
+    mlkem_public: &[u8; MLKEM_PUBLIC_SIZE],
     ed25519_public: &[u8; KEY_SIZE],
 ) -> Result<Vec<u8>, CryptoError> {
     encode(&[
@@ -261,6 +329,7 @@ fn binding_message(
         &[PROTOCOL_VERSION],
         user_id,
         x25519_public,
+        mlkem_public,
         ed25519_public,
     ])
 }
@@ -268,22 +337,34 @@ fn binding_message(
 impl PublicIdentity {
     /// `user_id` must be the raw 16 bytes of the UUID, not its text form.
     pub fn sign(identity: &IdentityKeys, user_id: &[u8]) -> Result<Self, CryptoError> {
-        let msg = binding_message(user_id, &identity.x25519_public, &identity.ed25519_public)?;
+        let msg = binding_message(
+            user_id,
+            &identity.x25519_public,
+            &identity.mlkem_public,
+            &identity.ed25519_public,
+        )?;
 
         Ok(Self {
             user_id: user_id.to_vec(),
             x25519_public: identity.x25519_public,
+            mlkem_public: identity.mlkem_public,
             ed25519_public: identity.ed25519_public,
             signature: identity.sign(&msg),
         })
     }
 
     fn verify_binding(&self) -> Result<(), CryptoError> {
-        let msg = binding_message(&self.user_id, &self.x25519_public, &self.ed25519_public)?;
+        let msg = binding_message(
+            &self.user_id,
+            &self.x25519_public,
+            &self.mlkem_public,
+            &self.ed25519_public,
+        )?;
         verify_signature(&self.ed25519_public, &msg, &self.signature)
     }
 
     /// Fingerprint to compare out of band.
+    /// The ML-KEM and X25519 keys are covered transitively by the Ed25519 signature.
     pub fn fingerprint(&self) -> Result<String, CryptoError> {
         let data = encode(&[FINGERPRINT_CONTEXT, &self.user_id, &self.ed25519_public])?;
         let hex: String = Sha256::digest(&data)
@@ -313,6 +394,7 @@ pub enum TrustStatus {
 pub struct VerifiedIdentity {
     user_id: Vec<u8>,
     x25519_public: [u8; KEY_SIZE],
+    mlkem_public: [u8; MLKEM_PUBLIC_SIZE],
     ed25519_public: [u8; KEY_SIZE],
 }
 
@@ -322,6 +404,9 @@ impl VerifiedIdentity {
     }
     pub fn x25519_public(&self) -> &[u8; KEY_SIZE] {
         &self.x25519_public
+    }
+    pub fn mlkem_public(&self) -> &[u8; MLKEM_PUBLIC_SIZE] {
+        &self.mlkem_public
     }
     pub fn ed25519_public(&self) -> &[u8; KEY_SIZE] {
         &self.ed25519_public
@@ -340,6 +425,9 @@ pub fn verify_peer_identity(
 
     received.verify_binding()?;
 
+    // Reject malformed ML-KEM keys up front (modulus check).
+    parse_mlkem_public(&received.mlkem_public)?;
+
     let status = match pinned_ed25519 {
         Some(pinned) if pinned != &received.ed25519_public => {
             return Err(CryptoError::IdentityKeyChanged);
@@ -352,6 +440,7 @@ pub fn verify_peer_identity(
         VerifiedIdentity {
             user_id: received.user_id.clone(),
             x25519_public: received.x25519_public,
+            mlkem_public: received.mlkem_public,
             ed25519_public: received.ed25519_public,
         },
         status,
@@ -359,7 +448,7 @@ pub fn verify_peer_identity(
 }
 
 // ---------------------------------------------------------------------------
-// X25519 key agreement
+// X25519 primitives
 // ---------------------------------------------------------------------------
 
 pub fn generate_ephemeral_keypair()
@@ -387,22 +476,44 @@ pub fn x25519_shared_secret(
     Ok(Zeroizing::new(shared.to_bytes()))
 }
 
-/// AEAD key bound to the protocol, Vault, sender, recipient and both public keys.
-pub fn derive_x25519_aead_key(
-    shared_secret: &[u8; KEY_SIZE],
-    ephemeral_public: &[u8; KEY_SIZE],
-    recipient_public: &[u8; KEY_SIZE],
+// ---------------------------------------------------------------------------
+// Hybrid X25519 + ML-KEM-768 key wrap
+// ---------------------------------------------------------------------------
+
+/// Everything the recipient needs, besides its own secrets, to rebuild the key.
+#[derive(Clone, Debug)]
+pub struct HybridCiphertext {
+    pub x25519_ephemeral_public: [u8; KEY_SIZE],
+    pub mlkem_ciphertext: [u8; MLKEM_CIPHERTEXT_SIZE],
+}
+
+/// Combiner: HKDF-SHA256 over ss_mlkem || ss_x25519, with the full transcript in `info`.
+/// The output stays secret as long as at least one of the two KEMs holds.
+#[allow(clippy::too_many_arguments)]
+fn derive_hybrid_aead_key(
+    mlkem_shared: &[u8; KEY_SIZE],
+    x25519_shared: &[u8; KEY_SIZE],
+    ct: &HybridCiphertext,
+    recipient_x25519_public: &[u8; KEY_SIZE],
+    recipient_mlkem_public: &[u8; MLKEM_PUBLIC_SIZE],
     vault_id: &[u8],
     sender_id: &[u8],
     recipient_id: &[u8],
 ) -> Result<Zeroizing<[u8; KEY_SIZE]>, CryptoError> {
-    let hkdf = Hkdf::<Sha256>::new(Some(PROTOCOL_NAME), shared_secret);
+    // Fixed-size secrets: plain concatenation is unambiguous.
+    let mut ikm = Zeroizing::new([0u8; 2 * KEY_SIZE]);
+    ikm[..KEY_SIZE].copy_from_slice(mlkem_shared);
+    ikm[KEY_SIZE..].copy_from_slice(x25519_shared);
+
+    let hkdf = Hkdf::<Sha256>::new(Some(PROTOCOL_NAME), &ikm[..]);
 
     let info = encode(&[
-        X25519_WRAP_CONTEXT,
-        &[PROTOCOL_VERSION, 0x01],
-        ephemeral_public,
-        recipient_public,
+        HYBRID_WRAP_CONTEXT,
+        &[PROTOCOL_VERSION, HYBRID_SUITE_ID],
+        &ct.x25519_ephemeral_public,
+        recipient_x25519_public,
+        &ct.mlkem_ciphertext,
+        recipient_mlkem_public,
         vault_id,
         sender_id,
         recipient_id,
@@ -413,4 +524,85 @@ pub fn derive_x25519_aead_key(
         .map_err(|_| CryptoError::KeyDerivationFailed)?;
 
     Ok(key)
+}
+
+/// Sender side: produces the hybrid ciphertext and the AEAD key used to wrap the vault key.
+pub fn hybrid_encapsulate(
+    recipient: &VerifiedIdentity,
+    vault_id: &[u8],
+    sender_id: &[u8],
+) -> Result<(HybridCiphertext, Zeroizing<[u8; KEY_SIZE]>), CryptoError> {
+    // X25519 part (ephemeral-static).
+    let (eph_private, eph_public) = generate_ephemeral_keypair()?;
+    let x25519_shared = x25519_shared_secret(&eph_private, &recipient.x25519_public)?;
+
+    // ML-KEM part. The 32-byte message comes from SysRng, so the
+    // deterministic API is used only to avoid an RNG trait version mismatch.
+    let ek = parse_mlkem_public(&recipient.mlkem_public)?;
+    let mut m = Zeroizing::new([0u8; KEY_SIZE]);
+    fill_random(&mut *m, CryptoError::KeyGenerationFailed)?;
+
+    let (mlkem_ct, mlkem_ss) = ek
+        .encapsulate_deterministic(&to_b32(&m[..])?)
+        .map_err(|_| CryptoError::KeyDerivationFailed)?;
+
+    let mut mlkem_shared = Zeroizing::new([0u8; KEY_SIZE]);
+    mlkem_shared.copy_from_slice(mlkem_ss.as_slice());
+
+    let mut mlkem_ciphertext = [0u8; MLKEM_CIPHERTEXT_SIZE];
+    mlkem_ciphertext.copy_from_slice(mlkem_ct.as_slice());
+
+    let ct = HybridCiphertext {
+        x25519_ephemeral_public: eph_public,
+        mlkem_ciphertext,
+    };
+
+    let key = derive_hybrid_aead_key(
+        &mlkem_shared,
+        &x25519_shared,
+        &ct,
+        &recipient.x25519_public,
+        &recipient.mlkem_public,
+        vault_id,
+        sender_id,
+        &recipient.user_id,
+    )?;
+
+    Ok((ct, key))
+}
+
+/// Recipient side: rebuilds the same AEAD key from its identity secrets.
+pub fn hybrid_decapsulate(
+    identity: &IdentityKeys,
+    ct: &HybridCiphertext,
+    vault_id: &[u8],
+    sender_id: &[u8],
+    recipient_id: &[u8],
+) -> Result<Zeroizing<[u8; KEY_SIZE]>, CryptoError> {
+    let x25519_shared =
+        x25519_shared_secret(identity.x25519_private(), &ct.x25519_ephemeral_public)?;
+
+    let dk = identity.mlkem_decapsulation_key()?;
+    let mlkem_ct = Ciphertext::<MlKem768>::try_from(&ct.mlkem_ciphertext[..])
+        .map_err(|_| CryptoError::InvalidKey)?;
+
+    // Implicit rejection: a forged ciphertext yields a random-looking secret,
+    // so the failure surfaces later as an AEAD authentication error.
+    let mlkem_ss = dk
+        .decapsulate(&mlkem_ct)
+        .map_err(|_| CryptoError::KeyDerivationFailed)?;
+
+    let mut mlkem_shared = Zeroizing::new([0u8; KEY_SIZE]);
+    mlkem_shared.copy_from_slice(mlkem_ss.as_slice());
+
+    derive_hybrid_aead_key(
+        &mlkem_shared,
+        &x25519_shared,
+        ct,
+        &identity.x25519_public,
+        &identity.mlkem_public,
+        vault_id,
+        sender_id,
+        recipient_id,
+    )
 }

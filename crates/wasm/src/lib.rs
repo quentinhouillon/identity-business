@@ -17,7 +17,7 @@ use project_core::{
         graph_services::{dfs, spof},
         have_i_been_pwned_service,
     },
-    crypto::{crypto, key, totp},
+    crypto::{crypto, crypto_error::CryptoError, key, totp},
     models::{Edge, History, Node, Vault},
 };
 use serde::{Deserialize, Serialize};
@@ -44,6 +44,7 @@ struct KdfParamsOut {
 struct PublicIdentityOut {
     user_id: String,
     x25519_public: String,
+    mlkem_public: String,
     ed25519_public: String,
     signature: String,
 }
@@ -53,6 +54,7 @@ struct PublicIdentityOut {
 struct PublicIdentityIn {
     user_id: String,
     x25519_public: String,
+    mlkem_public: String,
     ed25519_public: String,
     signature: String,
 }
@@ -66,12 +68,21 @@ fn account_keys_to_js(keys: &key::AccountKeys) -> Result<JsValue, JsValue> {
     serde_wasm_bindgen::to_value(&out).map_err(js_error)
 }
 
+/// ML-KEM-768 encapsulation key: Base64 of exactly 1184 bytes.
+fn decode_mlkem_public(value: &str) -> Result<[u8; key::MLKEM_PUBLIC_SIZE], JsValue> {
+    let bytes = decode_base64(value)?;
+
+    <[u8; key::MLKEM_PUBLIC_SIZE]>::try_from(bytes.as_slice())
+        .map_err(|_| crypto_error(CryptoError::InvalidKey))
+}
+
 fn read_public_identity(value: JsValue) -> Result<key::PublicIdentity, JsValue> {
     let input: PublicIdentityIn = serde_wasm_bindgen::from_value(value).map_err(js_error)?;
 
     Ok(key::PublicIdentity {
         user_id: decode_uuid(&input.user_id, "user_id")?.to_vec(),
         x25519_public: decode_key(&input.x25519_public)?,
+        mlkem_public: decode_mlkem_public(&input.mlkem_public)?,
         ed25519_public: decode_key(&input.ed25519_public)?,
         signature: decode_signature(&input.signature)?,
     })
@@ -81,6 +92,7 @@ fn public_identity_to_js(identity: &key::PublicIdentity) -> Result<JsValue, JsVa
     let out = PublicIdentityOut {
         user_id: encode_uuid(&identity.user_id)?,
         x25519_public: encode_base64(&identity.x25519_public),
+        mlkem_public: encode_base64(&identity.mlkem_public),
         ed25519_public: encode_base64(&identity.ed25519_public),
         signature: encode_base64(&identity.signature),
     };
@@ -272,7 +284,7 @@ pub fn generate_vault_key_wasm() -> Result<String, JsValue> {
 }
 
 /* -------------------------------------------------------------------------- */
-/* Identity (X25519 + Ed25519)                                                */
+/* Identity (X25519 + ML-KEM-768 + Ed25519)                                   */
 /* -------------------------------------------------------------------------- */
 
 /// Handle to the private identity. Secrets stay inside WASM memory.
@@ -288,11 +300,15 @@ impl Identity {
         encode_base64(&self.inner.x25519_public)
     }
 
+    pub fn mlkem_public(&self) -> String {
+        encode_base64(&self.inner.mlkem_public)
+    }
+
     pub fn ed25519_public(&self) -> String {
         encode_base64(&self.inner.ed25519_public)
     }
 
-    /// Signed binding { userId, x25519Public, ed25519Public, signature }
+    /// Signed binding { userId, x25519Public, mlkemPublic, ed25519Public, signature }
     /// to send to the server at registration.
     pub fn public_identity(&self, user_id: &str) -> Result<JsValue, JsValue> {
         let user_id = decode_uuid(user_id, "user_id")?;
@@ -321,7 +337,12 @@ impl PeerIdentity {
         encode_base64(self.inner.x25519_public())
     }
 
+    pub fn mlkem_public(&self) -> String {
+        encode_base64(self.inner.mlkem_public())
+    }
+
     /// Store this value to pin the peer.
+    /// Pinning Ed25519 is enough: it signs the X25519 and ML-KEM keys.
     pub fn ed25519_public(&self) -> String {
         encode_base64(self.inner.ed25519_public())
     }
@@ -359,7 +380,7 @@ pub fn encrypt_identity_wasm(
 }
 
 /// `own_identity` must come from local storage, not from a fresh server reply.
-/// Expected shape: { userId, x25519Public, ed25519Public, signature }.
+/// Expected shape: { userId, x25519Public, mlkemPublic, ed25519Public, signature }.
 #[wasm_bindgen]
 pub fn decrypt_identity_wasm(
     enc_key: &str,
@@ -377,7 +398,7 @@ pub fn decrypt_identity_wasm(
 }
 
 /// Verifies a public identity received from the server.
-/// Throws IDENTITY_MISMATCH, INVALID_SIGNATURE or IDENTITY_KEY_CHANGED.
+/// Throws IDENTITY_MISMATCH, INVALID_SIGNATURE, INVALID_KEY or IDENTITY_KEY_CHANGED.
 #[wasm_bindgen]
 pub fn verify_peer_identity_wasm(
     received: JsValue,
@@ -421,7 +442,7 @@ pub fn fingerprint_wasm(public_identity: JsValue) -> Result<String, JsValue> {
 }
 
 /* -------------------------------------------------------------------------- */
-/* Vault key sharing                                                          */
+/* Vault key sharing (hybrid X25519 + ML-KEM-768)                             */
 /* -------------------------------------------------------------------------- */
 
 /// Returns the Base64 blob to store next to vault_id, sender_id and recipient_id.
