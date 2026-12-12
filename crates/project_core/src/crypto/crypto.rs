@@ -46,9 +46,9 @@ const WRAP_CT_START: usize = WRAP_SIG_START + SIGNATURE_SIZE;
 
 pub const WRAPPED_VAULT_KEY_SIZE: usize = WRAP_CT_START + KEY_SIZE + TAG_SIZE;
 
-const IDENTITY_BLOB_CONTEXT: &[u8] = b"LAIR-VAULT/identity-private-blob/v2";
-const WRAP_AAD_CONTEXT: &[u8] = b"LAIR-VAULT/wrap-aad/v2";
-const WRAP_SIGNATURE_CONTEXT: &[u8] = b"LAIR-VAULT/wrap-signature/v2";
+const IDENTITY_BLOB_CONTEXT: &[u8] = b"LAIR-VAULT/identity-private-blob/v1";
+const WRAP_AAD_CONTEXT: &[u8] = b"LAIR-VAULT/wrap-aad/v1";
+const WRAP_SIGNATURE_CONTEXT: &[u8] = b"LAIR-VAULT/wrap-signature/v1";
 
 // ---------------------------------------------------------------------------
 // AEAD primitives

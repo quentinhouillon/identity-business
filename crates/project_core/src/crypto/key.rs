@@ -50,9 +50,9 @@ const AUTH_KEY_INFO: &[u8] = b"LAIR-VAULT/auth/v1";
 const RECOVERY_ENC_KEY_INFO: &[u8] = b"LAIR-VAULT/recovery-enc/v1";
 const RECOVERY_AUTH_KEY_INFO: &[u8] = b"LAIR-VAULT/recovery-auth/v1";
 
-const HYBRID_WRAP_CONTEXT: &[u8] = b"LAIR-VAULT/x25519-mlkem768-vault-key-wrap/v2";
-const HYBRID_SUITE_ID: u8 = 0x02;
-const BINDING_CONTEXT: &[u8] = b"LAIR-VAULT/identity-binding/v2";
+const HYBRID_WRAP_CONTEXT: &[u8] = b"LAIR-VAULT/x25519-mlkem768-vault-key-wrap/v1";
+const HYBRID_SUITE_ID: u8 = 0x01;
+const BINDING_CONTEXT: &[u8] = b"LAIR-VAULT/identity-binding/v1";
 const FINGERPRINT_CONTEXT: &[u8] = b"LAIR-VAULT/fingerprint/v1";
 
 // ---------------------------------------------------------------------------
