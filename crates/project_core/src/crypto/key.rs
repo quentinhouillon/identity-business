@@ -18,7 +18,7 @@ use zeroize::Zeroizing;
 use crate::crypto::crypto_error::CryptoError;
 
 pub const PROTOCOL_NAME: &[u8] = b"LAIR-VAULT";
-pub const PROTOCOL_VERSION: u8 = 2;
+pub const PROTOCOL_VERSION: u8 = 1;
 
 pub const KEY_SIZE: usize = 32;
 pub const SALT_SIZE: usize = 32;
