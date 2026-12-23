@@ -52,3 +52,7 @@ path = "test/session.rs"
 [[test]]
 name = "kdbx"
 path = "test/kdbx.rs"
+
+[[test]]
+name = "bitwarden"
+path = "test/bitwarden.rs"

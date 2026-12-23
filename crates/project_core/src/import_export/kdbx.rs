@@ -1,14 +1,13 @@
 use keepass::{
     Database, DatabaseKey,
-    db::{
-        DatabaseOpenError, DatabaseSaveError, EntryRef, GroupId, GroupRef, Times, fields,
-    },
+    db::{DatabaseOpenError, DatabaseSaveError, EntryRef, GroupId, GroupRef, fields},
 };
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use uuid::Uuid;
 
-use crate::models::{Node, Totp, Vault};
+use super::{format_otpauth, now_utc, parse_otpauth};
+use crate::models::{Node, Vault};
 
 #[derive(Debug, Serialize, Deserialize)]
 pub struct KdbxBundle {
@@ -52,7 +51,7 @@ pub fn export_kdbx(vault: &Vault, nodes: &[Node], password: &str) -> Result<Vec<
         entry.set_protected(fields::PASSWORD, &node.password);
 
         if let Some(totp) = &node.totp {
-            entry.set_protected(fields::OTP, format_totp(node, totp));
+            entry.set_protected(fields::OTP, format_otpauth(node, totp));
         }
 
         entry.times.creation = Some(node.created_at.naive_utc());
@@ -72,7 +71,7 @@ pub fn export_kdbx(vault: &Vault, nodes: &[Node], password: &str) -> Result<Vec<
 pub fn import_kdbx(data: &[u8], password: &str) -> Result<KdbxBundle, KdbxError> {
     let db = Database::parse(data, DatabaseKey::new().with_password(password))?;
     let root = db.root();
-    let now = Times::now().and_utc();
+    let now = now_utc();
 
     let name = db
         .meta
@@ -115,7 +114,7 @@ fn collect_group_nodes(group: GroupRef<'_>, recycle_bin: Option<Uuid>, out: &mut
 }
 
 fn entry_to_node(entry: &EntryRef<'_>) -> Node {
-    let now = Times::now().and_utc();
+    let now = now_utc();
     let platform = entry
         .get_title()
         .filter(|s| !s.is_empty())
@@ -141,63 +140,6 @@ fn entry_to_node(entry: &EntryRef<'_>) -> Node {
             .map(|t| t.and_utc())
             .unwrap_or(now),
         password_expires_at,
-        totp: entry.get_raw_otp_value().and_then(parse_totp),
+        totp: entry.get_raw_otp_value().and_then(parse_otpauth),
     }
-}
-
-fn format_totp(node: &Node, totp: &Totp) -> String {
-    format!(
-        "otpauth://totp/{}:{}?secret={}&algorithm={}&digits={}&period={}",
-        node.platform, node.username, totp.secret, totp.algorithm, totp.digits, totp.period
-    )
-}
-
-fn parse_totp(uri: &str) -> Option<Totp> {
-    if !uri.starts_with("otpauth://") {
-        return None;
-    }
-
-    let (_, query) = uri.rsplit_once('?')?;
-    let mut secret = None;
-    let mut algorithm = "SHA1".to_string();
-    let mut digits = 6;
-    let mut period = 30;
-
-    for pair in query.split('&') {
-        let Some((key, value)) = pair.split_once('=') else {
-            continue;
-        };
-        match key {
-            "secret" => {
-                let cleaned = value
-                    .replace("%3D", "")
-                    .replace("%3d", "")
-                    .replace("%20", "")
-                    .replace(['=', '+', ' '], "")
-                    .to_ascii_uppercase();
-                if !cleaned.is_empty() {
-                    secret = Some(cleaned);
-                }
-            }
-            "algorithm" if !value.is_empty() => algorithm = value.to_ascii_uppercase(),
-            "digits" => {
-                if let Ok(parsed) = value.parse() {
-                    digits = parsed;
-                }
-            }
-            "period" => {
-                if let Ok(parsed) = value.parse() {
-                    period = parsed;
-                }
-            }
-            _ => {}
-        }
-    }
-
-    Some(Totp {
-        secret: secret?,
-        algorithm,
-        digits,
-        period,
-    })
 }
