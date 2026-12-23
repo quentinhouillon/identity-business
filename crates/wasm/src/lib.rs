@@ -7,7 +7,10 @@ use helper::{decode_base64, encode_base64, input_error, js_error, session_error}
 use project_core::{
     business::graph_services::{dfs, spof},
     crypto::totp,
-    import_export::json::{export_json as core_export_json, import_json as core_import_json},
+    import_export::{
+        json::{export_json as core_export_json, import_json as core_import_json},
+        kdbx::{export_kdbx as core_export_kdbx, import_kdbx as core_import_kdbx},
+    },
     models::{Edge, History, Node, Vault},
     session::{
         Session as CoreSession,
@@ -89,8 +92,12 @@ pub fn spof_wasm(edges_json: &str, start_id: &str) -> Result<JsValue, JsValue> {
 #[wasm_bindgen]
 pub fn get_totp_code(node: JsValue, timestamp: u64) -> Result<String, JsValue> {
     let node: Node = serde_wasm_bindgen::from_value(node).map_err(js_error)?;
+    let totp = node
+        .totp
+        .as_ref()
+        .ok_or_else(|| js_error("TOTP configuration is missing"))?;
 
-    totp::generate_code(&node.totp, timestamp).map_err(js_error)
+    totp::generate_code(totp, timestamp).map_err(js_error)
 }
 
 /* -------------------------------------------------------------------------- */
@@ -119,6 +126,25 @@ pub fn import_json(data: &str) -> Result<JsValue, JsValue> {
     let data = decode_base64(data)?;
 
     let bundle = core_import_json(&data).map_err(|error| js_error(format!("{error:?}")))?;
+
+    serde_wasm_bindgen::to_value(&bundle).map_err(js_error)
+}
+
+#[wasm_bindgen]
+pub fn export_kdbx(vault: JsValue, nodes: JsValue, password: &str) -> Result<String, JsValue> {
+    let vault: Vault = serde_wasm_bindgen::from_value(vault).map_err(js_error)?;
+    let nodes: Vec<Node> = serde_wasm_bindgen::from_value(nodes).map_err(js_error)?;
+
+    let data = core_export_kdbx(&vault, &nodes, password).map_err(js_error)?;
+
+    Ok(encode_base64(&data))
+}
+
+#[wasm_bindgen]
+pub fn import_kdbx(data: &str, password: &str) -> Result<JsValue, JsValue> {
+    let data = decode_base64(data)?;
+
+    let bundle = core_import_kdbx(&data, password).map_err(js_error)?;
 
     serde_wasm_bindgen::to_value(&bundle).map_err(js_error)
 }

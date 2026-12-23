@@ -11,7 +11,7 @@ pub struct Node {
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
     pub password_expires_at: Option<DateTime<Utc>>,
-    pub totp: Totp,
+    pub totp: Option<Totp>,
 }
 
 #[derive(Debug, Serialize, Deserialize, Clone)]
