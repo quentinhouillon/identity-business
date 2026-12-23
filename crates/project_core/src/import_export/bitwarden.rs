@@ -3,8 +3,8 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use uuid::Uuid;
 
-use super::{clean_totp_secret, format_otpauth, now_utc, parse_otpauth};
-use crate::models::{Node, Totp, Vault};
+use super::{format_otpauth, now_utc, parse_totp_or_secret};
+use crate::models::{Node, Vault};
 
 const BITWARDEN_LOGIN_TYPE: u8 = 1;
 
@@ -149,24 +149,6 @@ fn item_to_node(item: BitwardenItem, now: DateTime<Utc>) -> Option<Node> {
         created_at: item.creation_date.unwrap_or(now),
         updated_at: item.revision_date.unwrap_or(now),
         password_expires_at: None,
-        totp: login.totp.as_deref().and_then(parse_bitwarden_totp),
-    })
-}
-
-fn parse_bitwarden_totp(raw: &str) -> Option<Totp> {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
-        return None;
-    }
-
-    if trimmed.starts_with("otpauth://") {
-        return parse_otpauth(trimmed);
-    }
-
-    Some(Totp {
-        secret: clean_totp_secret(trimmed)?,
-        algorithm: "SHA1".to_string(),
-        digits: 6,
-        period: 30,
+        totp: login.totp.as_deref().and_then(parse_totp_or_secret),
     })
 }

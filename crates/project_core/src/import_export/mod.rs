@@ -1,6 +1,7 @@
 pub mod bitwarden;
 pub mod json;
 pub mod kdbx;
+pub mod onepassword;
 
 use chrono::{DateTime, Utc};
 use keepass::db::Times;
@@ -66,5 +67,23 @@ pub(crate) fn parse_otpauth(uri: &str) -> Option<Totp> {
         algorithm,
         digits,
         period,
+    })
+}
+
+pub(crate) fn parse_totp_or_secret(raw: &str) -> Option<Totp> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+
+    if trimmed.starts_with("otpauth://") {
+        return parse_otpauth(trimmed);
+    }
+
+    Some(Totp {
+        secret: clean_totp_secret(trimmed)?,
+        algorithm: "SHA1".to_string(),
+        digits: 6,
+        period: 30,
     })
 }

@@ -11,6 +11,10 @@ use project_core::{
         bitwarden::{export_bitwarden as core_export_bitwarden, import_bitwarden as core_import_bitwarden},
         json::{export_json as core_export_json, import_json as core_import_json},
         kdbx::{export_kdbx as core_export_kdbx, import_kdbx as core_import_kdbx},
+        onepassword::{
+            export_onepassword_csv as core_export_onepassword_csv,
+            import_onepassword_csv as core_import_onepassword_csv,
+        },
     },
     models::{Edge, History, Node, Vault},
     session::{
@@ -164,6 +168,24 @@ pub fn import_bitwarden(data: &str) -> Result<JsValue, JsValue> {
     let data = decode_base64(data)?;
 
     let bundle = core_import_bitwarden(&data).map_err(js_error)?;
+
+    serde_wasm_bindgen::to_value(&bundle).map_err(js_error)
+}
+
+#[wasm_bindgen]
+pub fn export_onepassword_csv(nodes: JsValue) -> Result<String, JsValue> {
+    let nodes: Vec<Node> = serde_wasm_bindgen::from_value(nodes).map_err(js_error)?;
+
+    let data = core_export_onepassword_csv(&nodes).map_err(js_error)?;
+
+    Ok(encode_base64(&data))
+}
+
+#[wasm_bindgen]
+pub fn import_onepassword_csv(data: &str) -> Result<JsValue, JsValue> {
+    let data = decode_base64(data)?;
+
+    let bundle = core_import_onepassword_csv(&data).map_err(js_error)?;
 
     serde_wasm_bindgen::to_value(&bundle).map_err(js_error)
 }
