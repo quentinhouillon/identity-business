@@ -3,6 +3,12 @@ name = "project_core"
 version = "0.1.0"
 edition = "2024"
 
+[features]
+default = []
+# Web-only: allows exporting/importing an encrypted identity blob for browser F5 session persistence.
+# Keep disabled for native targets (Tauri, Mobile).
+session-export = []
+
 [dependencies]
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
@@ -11,12 +17,14 @@ getrandom = { version = "0.4", features = ["wasm_js"] }
 tokio = { version = "1", default-features = false, features = ["rt", "macros"] }
 futures = "0.3"
 chrono = { version = "0.4", features = ["serde"] }
-reqwest = { version = "0.12", features = ["json"] }
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
 orion = "0.17.5"
 argon2 = "0.5"
 thiserror = "2"
-uuid = {version = "1.25.0", features = ["v4", "serde", "js"]}
+uuid = { version = "1.25.0", features = ["v4", "serde", "js"] }
 base32 = "0.5"
+base64 = "0.22"
+unicode-normalization = "0.1"
 hmac = "0.12"
 sha1 = "0.10"
 sha2 = "0.10"
@@ -35,3 +43,7 @@ path = "test/key.rs"
 [[test]]
 name = "crypto"
 path = "test/crypto.rs"
+
+[[test]]
+name = "session"
+path = "test/session.rs"
