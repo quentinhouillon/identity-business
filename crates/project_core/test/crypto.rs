@@ -1,11 +1,51 @@
 use project_core::crypto::{
     crypto::{
-        IDENTITY_BLOB_SIZE, WRAPPED_VAULT_KEY_SIZE, WrappedVaultKey, decrypt_identity,
-        decrypt_vault_key, encrypt_identity, encrypt_vault_key,
+        IDENTITY_BLOB_SIZE, TYPE_EDGE, TYPE_GROUP, TYPE_HISTORY, TYPE_NODE, TYPE_SECURITY_EVENT,
+        WRAPPED_VAULT_KEY_SIZE, WrappedVaultKey, decrypt_data, decrypt_identity,
+        decrypt_vault_key, encrypt_data, encrypt_identity, encrypt_vault_key,
     },
+    crypto_error::CryptoError,
     key::{IdentityKeys, ML_DSA_SEED_SIZE, MLKEM_SEED_SIZE, PublicIdentity, SIGNATURE_SIZE},
 };
 use zeroize::Zeroizing;
+
+#[test]
+fn vault_data_round_trips_for_all_supported_message_types_including_group() {
+    let key = [7u8; 32];
+    let vault_id = [1u8; 16];
+    let object_id = [2u8; 16];
+    let plaintext = br#"{"name":"Work","nodes":[]}"#;
+
+    for message_type in [
+        TYPE_NODE,
+        TYPE_EDGE,
+        TYPE_GROUP,
+        TYPE_HISTORY,
+        TYPE_SECURITY_EVENT,
+    ] {
+        let encrypted = encrypt_data(&key, message_type, &vault_id, &object_id, plaintext).unwrap();
+        let decrypted =
+            decrypt_data(&key, message_type, &vault_id, &object_id, &encrypted).unwrap();
+        assert_eq!(decrypted, plaintext);
+    }
+
+    // Group ciphertext must fail decryption if opened with another message type (AAD binding)
+    let group_ct = encrypt_data(&key, TYPE_GROUP, &vault_id, &object_id, plaintext).unwrap();
+    assert_eq!(
+        decrypt_data(&key, TYPE_EDGE, &vault_id, &object_id, &group_ct).unwrap_err(),
+        CryptoError::DecryptionFailed
+    );
+    assert_eq!(
+        decrypt_data(&key, TYPE_HISTORY, &vault_id, &object_id, &group_ct).unwrap_err(),
+        CryptoError::DecryptionFailed
+    );
+
+    // Unknown type is rejected
+    assert_eq!(
+        encrypt_data(&key, 0x07, &vault_id, &object_id, plaintext).unwrap_err(),
+        CryptoError::UnsupportedMessageType
+    );
+}
 
 #[test]
 fn current_identity_blob_round_trips_with_hybrid_public_identity() {

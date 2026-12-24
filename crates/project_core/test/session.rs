@@ -97,6 +97,17 @@ fn account_login_recovery_rekey_and_vault_sharing() {
     ]]));
     assert_eq!(edges[0]["value"], json!({"from": "a", "to": "b"}));
     assert!(edges[1]["value"].is_null());
+
+    // Group round-trip across Alice -> Bob
+    let gid = Uuid::new_v4().to_string();
+    let nid = Uuid::new_v4().to_string();
+    let group_ct = call(&mut alice, "seal", json!([vk, 0x04, vid, gid, {"name": "Work", "nodes": [nid]}]));
+    let groups = call(&mut bob, "openMany", json!([bob_vk, 0x04, vid, [
+        {"id": gid, "ciphertext": group_ct},
+        {"id": Uuid::new_v4().to_string(), "ciphertext": "AAAA"}
+    ]]));
+    assert_eq!(groups[0]["value"], json!({"name": "Work", "nodes": [nid]}));
+    assert!(groups[1]["value"].is_null());
 }
 
 #[test]
@@ -114,16 +125,29 @@ fn redaction_reseal_and_lifecycle_rules() {
         "platform": "GitLab", "password": "same-password", "totp": { "secret": "", "digits": 6 }
     }]));
 
-    // Plain openMany on Node (0x02) and disallowed types (0x04) are rejected
+    // Plain openMany on Node (0x02) and disallowed types (0x05 history, 0x06 security event) are rejected
     assert_eq!(
         dispatch_sync(&mut s, "openMany", json!([vk, 0x02, vid, [{"id": n1, "ciphertext": ct1}]]))
             .unwrap_err().code(),
         "SECRET_FIELD_FORBIDDEN"
     );
     assert_eq!(
-        dispatch_sync(&mut s, "seal", json!([vk, 0x04, vid, n1, {}])).unwrap_err().code(),
+        dispatch_sync(&mut s, "seal", json!([vk, 0x05, vid, n1, {}])).unwrap_err().code(),
         "UNSUPPORTED_MESSAGE_TYPE"
     );
+    assert_eq!(
+        dispatch_sync(&mut s, "seal", json!([vk, 0x06, vid, n1, {}])).unwrap_err().code(),
+        "UNSUPPORTED_MESSAGE_TYPE"
+    );
+
+    // Group (0x04) supports seal, openMany, and resealPatch (no secret fields)
+    let gid = Uuid::new_v4().to_string();
+    let group_ct = call(&mut s, "seal", json!([vk, 0x04, vid, gid, {"name": "Personal", "nodes": [n1]}]));
+    let opened_groups = call(&mut s, "openMany", json!([vk, 0x04, vid, [{"id": gid, "ciphertext": group_ct}]]));
+    assert_eq!(opened_groups[0]["value"], json!({"name": "Personal", "nodes": [n1]}));
+    let patched_group = call(&mut s, "resealPatch", json!([vk, 0x04, vid, gid, group_ct, {"name": "Personal + Work", "nodes": [n1, n2]}]));
+    assert_eq!(patched_group["value"], json!({"name": "Personal + Work", "nodes": [n1, n2]}));
+    assert_eq!(patched_group["secrets"], json!({}));
 
     // Redaction + reuse tags
     let red = call(&mut s, "openManyRedacted", json!([vk, 0x02, vid, [

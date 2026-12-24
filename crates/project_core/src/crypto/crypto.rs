@@ -17,8 +17,9 @@ use crate::crypto::{
 
 pub const TYPE_NODE: u8 = 0x02;
 pub const TYPE_EDGE: u8 = 0x03;
-pub const TYPE_HISTORY: u8 = 0x04;
-pub const TYPE_SECURITY_EVENT: u8 = 0x05;
+pub const TYPE_GROUP: u8 = 0x04;
+pub const TYPE_HISTORY: u8 = 0x05;
+pub const TYPE_SECURITY_EVENT: u8 = 0x06;
 
 // Vault data encryption is purely symmetric and did not change with the
 // hybrid KEM: it keeps its own version so existing data stays readable.
@@ -113,13 +114,13 @@ fn aead_open(
 }
 
 // ---------------------------------------------------------------------------
-// Vault data (nodes, edges, history, security events)
+// Vault data (nodes, edges, groups, history, security events)
 // ---------------------------------------------------------------------------
 
 fn is_valid_message_type(message_type: u8) -> bool {
     matches!(
         message_type,
-        TYPE_NODE | TYPE_EDGE | TYPE_HISTORY | TYPE_SECURITY_EVENT
+        TYPE_NODE | TYPE_EDGE | TYPE_GROUP | TYPE_HISTORY | TYPE_SECURITY_EVENT
     )
 }
 

@@ -61,3 +61,7 @@ path = "test/bitwarden.rs"
 [[test]]
 name = "onepassword"
 path = "test/onepassword.rs"
+
+[[test]]
+name = "json"
+path = "test/json.rs"

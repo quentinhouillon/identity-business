@@ -7,7 +7,7 @@ use serde::Serialize;
 use serde_json::{Map, Value};
 
 use crate::crypto::{
-    crypto::{TYPE_EDGE, TYPE_NODE},
+    crypto::{TYPE_EDGE, TYPE_GROUP, TYPE_NODE},
     key::KEY_SIZE,
 };
 use crate::session::{SessionError, b64_encode, hmac_sha256};
@@ -28,10 +28,10 @@ fn secret_fields(message_type: u8) -> &'static [(&'static str, usize)] {
     }
 }
 
-/// Only node (0x02) and edge (0x03) objects go through the generic object ops.
+/// Only node (0x02), edge (0x03), and group (0x04) objects go through the generic object ops.
 pub fn check_object_type(message_type: u8) -> Result<(), SessionError> {
     match message_type {
-        TYPE_NODE | TYPE_EDGE => Ok(()),
+        TYPE_NODE | TYPE_EDGE | TYPE_GROUP => Ok(()),
         other => Err(SessionError::UnsupportedMessageType(other)),
     }
 }

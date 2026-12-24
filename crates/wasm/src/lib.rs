@@ -16,7 +16,7 @@ use project_core::{
             import_onepassword_csv as core_import_onepassword_csv,
         },
     },
-    models::{Edge, History, Node, Vault},
+    models::{Edge, Group, History, Node, Vault},
     session::{
         Session as CoreSession,
         dispatch::{dispatch_async, dispatch_sync, is_async_op},
@@ -115,13 +115,20 @@ pub fn export_json(
     nodes: JsValue,
     edges: JsValue,
     history: JsValue,
+    groups: Option<JsValue>,
 ) -> Result<String, JsValue> {
     let vault: Vault = serde_wasm_bindgen::from_value(vault).map_err(js_error)?;
     let nodes: Vec<Node> = serde_wasm_bindgen::from_value(nodes).map_err(js_error)?;
     let edges: Vec<Edge> = serde_wasm_bindgen::from_value(edges).map_err(js_error)?;
     let history: Vec<History> = serde_wasm_bindgen::from_value(history).map_err(js_error)?;
+    let groups: Vec<Group> = match groups {
+        Some(value) if !value.is_undefined() && !value.is_null() => {
+            serde_wasm_bindgen::from_value(value).map_err(js_error)?
+        }
+        _ => Vec::new(),
+    };
 
-    let data = core_export_json(&vault, &nodes, &edges, &history).map_err(js_error)?;
+    let data = core_export_json(&vault, &nodes, &edges, &history, &groups).map_err(js_error)?;
 
     Ok(encode_base64(&data))
 }

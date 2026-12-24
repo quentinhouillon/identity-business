@@ -1,5 +1,6 @@
 use serde::{Deserialize, Serialize};
 
+use crate::models::group::Group;
 use crate::models::history::History;
 use crate::models::node::Node;
 use crate::models::vault::Vault;
@@ -12,6 +13,8 @@ pub struct ExportBundle {
     pub vault: Vault,
     pub nodes: Vec<Node>,
     pub edges: Vec<Edge>,
+    #[serde(default)]
+    pub groups: Vec<Group>,
     pub history: Vec<History>,
 }
 
@@ -27,6 +30,7 @@ pub fn export_json(
     nodes: &[Node],
     edges: &[Edge],
     history: &[History],
+    groups: &[Group],
 ) -> Result<Vec<u8>, serde_json::Error> {
     let bundle = ExportBundle {
         format: "Lair-export".to_string(),
@@ -34,6 +38,7 @@ pub fn export_json(
         vault: vault.clone(),
         nodes: nodes.to_vec(),
         edges: edges.to_vec(),
+        groups: groups.to_vec(),
         history: history.to_vec(),
     };
 
