@@ -6,7 +6,7 @@ It provides:
 
 - Opaque in-memory `Session` keyring and `{ op, args }` dispatcher (shared across Web/WASM, Tauri, and Mobile)
 - Password and identifier breach checking (Have I Been Pwned, XposedOrNot)
-- Graph traversal (`dfs_wasm`) and SPOF detection (`spof_wasm`)
+- Weighted graph blast radius (`blast_radius_wasm`) and vault health score (`vault_health_wasm`)
 - Authenticated Vault data encryption for nodes, edges, groups, history, and security events
 - Secret field redaction, reuse tags, selective secret reveal, and patch resealing
 - Password-based account key derivation (Argon2id + HKDF-SHA256)
@@ -277,23 +277,49 @@ const exposed = await call("checkIdentifiers", [["user@example.com"]]);
 
 ## Graph
 
-### `dfs_wasm(edgesJson, startId)`
+### `blast_radius_wasm(edgesJson, nodesJson, startId)`
 
-Runs depth-first search and returns a `Set<string>` through `JsValue`.
-
-```typescript
-const visited = dfs_wasm(JSON.stringify(edges), startId);
-```
-
-### `spof_wasm(edgesJson, startId)`
-
-Finds single points of failure and returns an array of UUID strings.
+Computes the directed, weighted blast radius from `startId`, combining explicit recovery/SSO edges (`OAuth`, `Email`, `Phone`) with virtual edges from shared `password_reuse_tag` values (opaque session tags from `openManyRedacted`). Independent target TOTP attenuates risk unless its `totp_reuse_tag` matches the hop source or `startId`.
 
 ```typescript
-const spofs = spof_wasm(JSON.stringify(edges), startId);
+type BlastRadiusNode = {
+  id: string;
+  has_totp?: boolean;
+  password_reuse_tag?: string | null;
+  totp_reuse_tag?: string | null;
+};
+
+const report = blast_radius_wasm(
+  JSON.stringify(edges),
+  JSON.stringify(nodes),
+  startId,
+);
 ```
 
-Both functions expect valid edge JSON and UUID strings.
+Returns `{ start_id, impacted, summary }` sorted by highest `risk_score` first (excluding `start_id`).
+
+### `vault_health_wasm(edgesJson, nodesJson, nowTimestamp)`
+
+Computes an overall vault health score (`0–100`) and grade (`"excellent" | "good" | "fair" | "poor" | "critical"`) from graph blast-radius resilience, secret uniqueness, independent TOTP coverage, password freshness, and breach penalty.
+
+```typescript
+type VaultHealthNode = {
+  id: string;
+  has_totp?: boolean;
+  password_reuse_tag?: string | null;
+  totp_reuse_tag?: string | null;
+  password_expires_at?: string | null; // ISO 8601 UTC
+  is_breached?: boolean;
+};
+
+const health = vault_health_wasm(
+  JSON.stringify(edges),
+  JSON.stringify(nodes),
+  Math.floor(Date.now() / 1000),
+);
+```
+
+Returns `{ score, grade, breakdown, metrics }`.
 
 ## TOTP
 

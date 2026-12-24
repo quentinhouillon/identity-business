@@ -1,11 +1,12 @@
 pub mod helper;
 
 use std::cell::RefCell;
-use std::collections::HashSet;
 
 use helper::{decode_base64, encode_base64, input_error, js_error, session_error};
 use project_core::{
-    business::graph_services::{dfs, spof},
+    business::graph_services::{
+        BlastRadiusNode, VaultHealthNode, blast_radius, vault_health_at_timestamp,
+    },
     crypto::totp,
     import_export::{
         bitwarden::{export_bitwarden as core_export_bitwarden, import_bitwarden as core_import_bitwarden},
@@ -66,28 +67,32 @@ impl WasmSession {
 /* -------------------------------------------------------------------------- */
 
 #[wasm_bindgen]
-pub fn dfs_wasm(edges_json: &str, start_id: &str) -> Result<JsValue, JsValue> {
+pub fn blast_radius_wasm(
+    edges_json: &str,
+    nodes_json: &str,
+    start_id: &str,
+) -> Result<JsValue, JsValue> {
     let edges: Vec<Edge> = serde_json::from_str(edges_json).map_err(js_error)?;
+    let nodes: Vec<BlastRadiusNode> = serde_json::from_str(nodes_json).map_err(js_error)?;
     let start_id = Uuid::parse_str(start_id).map_err(js_error)?;
 
-    let mut visited = HashSet::new();
+    let report = blast_radius(&edges, &nodes, &start_id);
 
-    dfs(&edges, &start_id, &mut visited);
-
-    serde_wasm_bindgen::to_value(&visited).map_err(js_error)
+    serde_wasm_bindgen::to_value(&report).map_err(js_error)
 }
 
 #[wasm_bindgen]
-pub fn spof_wasm(edges_json: &str, start_id: &str) -> Result<JsValue, JsValue> {
+pub fn vault_health_wasm(
+    edges_json: &str,
+    nodes_json: &str,
+    now_timestamp: i64,
+) -> Result<JsValue, JsValue> {
     let edges: Vec<Edge> = serde_json::from_str(edges_json).map_err(js_error)?;
-    let start_id = Uuid::parse_str(start_id).map_err(js_error)?;
+    let nodes: Vec<VaultHealthNode> = serde_json::from_str(nodes_json).map_err(js_error)?;
+    let report = vault_health_at_timestamp(&edges, &nodes, now_timestamp)
+        .ok_or_else(|| js_error("Invalid timestamp"))?;
 
-    let result: Vec<String> = spof(&edges, &[start_id])
-        .into_iter()
-        .map(|id| id.to_string())
-        .collect();
-
-    serde_wasm_bindgen::to_value(&result).map_err(js_error)
+    serde_wasm_bindgen::to_value(&report).map_err(js_error)
 }
 
 /* -------------------------------------------------------------------------- */

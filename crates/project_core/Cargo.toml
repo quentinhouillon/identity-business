@@ -65,3 +65,7 @@ path = "test/onepassword.rs"
 [[test]]
 name = "json"
 path = "test/json.rs"
+
+[[test]]
+name = "graph"
+path = "test/graph.rs"
