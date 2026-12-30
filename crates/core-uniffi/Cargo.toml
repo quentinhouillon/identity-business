@@ -1,0 +1,26 @@
+[package]
+name = "core-uniffi"
+version = "0.1.0"
+edition = "2024"
+
+[lib]
+name = "core_uniffi"
+# cdylib: Android (.so) & uniffi-bindgen metadata extraction
+# staticlib: iOS (.a / XCFramework)
+# rlib: Rust unit & integration tests
+crate-type = ["cdylib", "staticlib", "rlib"]
+
+[dependencies]
+# Keep `session-export` disabled on native mobile targets.
+project_core = { path = "../project_core" }
+uniffi = { version = "0.31", features = ["tokio"] }
+tokio = { version = "1", features = ["rt-multi-thread"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+base64 = "0.22"
+uuid = { version = "1", features = ["v4", "serde"] }
+thiserror = "2"
+
+[dev-dependencies]
+tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
+chrono = { version = "0.4", features = ["serde"] }

@@ -4,6 +4,7 @@ members = [
     "crates/project_core",
     "crates/wasm",
     "crates/mobile",
+    "crates/core-uniffi",
 ]
 
 resolver = "2"
