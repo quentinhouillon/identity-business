@@ -1,10 +1,9 @@
 [workspace]
 
 members = [
-    "crates/project_core",
+    "crates/core",
     "crates/wasm",
-    "crates/mobile",
-    "crates/core-uniffi",
+    "crates/uniffi",
 ]
 
 resolver = "2"

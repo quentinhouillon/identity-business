@@ -3,7 +3,7 @@ pub mod helper;
 use std::sync::{Arc, Mutex};
 
 use helper::{CoreError, decode_base64, encode_base64};
-use project_core::{
+use core_lair::{
     business::graph_services::{
         BlastRadiusNode, VaultHealthNode, blast_radius as core_blast_radius,
         vault_health_at_timestamp,

@@ -1,4 +1,4 @@
-use project_core::crypto::{
+use core_lair::crypto::{
     crypto::{
         IDENTITY_BLOB_SIZE, TYPE_EDGE, TYPE_GROUP, TYPE_HISTORY, TYPE_NODE, TYPE_SECURITY_EVENT,
         WRAPPED_VAULT_KEY_SIZE, WrappedVaultKey, decrypt_data, decrypt_identity,
@@ -87,11 +87,11 @@ fn current_wrapped_vault_key_round_trips_with_hybrid_signature() {
     .unwrap();
     let recipient_public = PublicIdentity::sign(&recipient_identity, &[2u8; 16]).unwrap();
     let (recipient, _) =
-        project_core::crypto::key::verify_peer_identity(&recipient_public, &[2u8; 16], None)
+        core_lair::crypto::key::verify_peer_identity(&recipient_public, &[2u8; 16], None)
             .unwrap();
     let sender_public = PublicIdentity::sign(&sender, &[1u8; 16]).unwrap();
     let (verified_sender, _) =
-        project_core::crypto::key::verify_peer_identity(&sender_public, &[1u8; 16], None).unwrap();
+        core_lair::crypto::key::verify_peer_identity(&sender_public, &[1u8; 16], None).unwrap();
     let vault_key = [9u8; 32];
 
     let wrapped =

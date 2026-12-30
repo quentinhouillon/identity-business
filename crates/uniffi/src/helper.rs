@@ -1,5 +1,5 @@
 use base64::{Engine as _, engine::general_purpose::STANDARD};
-use project_core::session::SessionError;
+use core_lair::session::SessionError;
 use thiserror::Error;
 
 /* -------------------------------------------------------------------------- */

@@ -1,5 +1,5 @@
 use chrono::{DateTime, Duration, Utc};
-use project_core::{
+use core_lair::{
     business::graph_services::{
         BlastRadiusNode, HealthGrade, PropagationKind, RiskLevel, VaultHealthNode, blast_radius,
         vault_health,

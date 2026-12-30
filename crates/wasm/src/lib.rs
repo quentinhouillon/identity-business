@@ -3,7 +3,7 @@ pub mod helper;
 use std::cell::RefCell;
 
 use helper::{decode_base64, encode_base64, input_error, js_error, session_error};
-use project_core::{
+use core_lair::{
     business::graph_services::{
         BlastRadiusNode, VaultHealthNode, blast_radius, vault_health_at_timestamp,
     },

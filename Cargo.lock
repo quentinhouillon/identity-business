@@ -405,18 +405,66 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "773648b94d0e5d620f64f280777445740e61fe701025087ec8b57f45c791888b"
 
 [[package]]
+name = "core-lair"
+version = "0.5.0"
+dependencies = [
+ "argon2",
+ "base32",
+ "base64 0.22.1",
+ "chacha20poly1305",
+ "chrono",
+ "csv",
+ "ed25519-dalek",
+ "futures",
+ "getrandom 0.4.3",
+ "hkdf",
+ "hmac 0.12.1",
+ "keepass",
+ "ml-dsa",
+ "ml-kem",
+ "orion",
+ "rand",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "sha1",
+ "sha2 0.10.9",
+ "thiserror",
+ "tokio",
+ "unicode-normalization",
+ "uuid",
+ "x25519-dalek",
+ "zeroize",
+]
+
+[[package]]
 name = "core-uniffi"
 version = "0.1.0"
 dependencies = [
  "base64 0.22.1",
  "chrono",
- "project_core",
+ "core-lair",
  "serde",
  "serde_json",
  "thiserror",
  "tokio",
  "uniffi",
  "uuid",
+]
+
+[[package]]
+name = "core-wasm"
+version = "0.1.0"
+dependencies = [
+ "base64 0.22.1",
+ "core-lair",
+ "getrandom 0.2.17",
+ "serde",
+ "serde-wasm-bindgen",
+ "serde_json",
+ "uuid",
+ "wasm-bindgen",
+ "wasm-bindgen-futures",
 ]
 
 [[package]]
@@ -1337,13 +1385,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "mobile"
-version = "0.1.0"
-dependencies = [
- "project_core",
-]
-
-[[package]]
 name = "module-lattice"
 version = "0.2.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1475,39 +1516,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "985e7ec9bb745e6ce6535b544d84d6cd6f7ad8bd711c398938ae983b91a766d9"
 dependencies = [
  "unicode-ident",
-]
-
-[[package]]
-name = "project_core"
-version = "0.1.0"
-dependencies = [
- "argon2",
- "base32",
- "base64 0.22.1",
- "chacha20poly1305",
- "chrono",
- "csv",
- "ed25519-dalek",
- "futures",
- "getrandom 0.4.3",
- "hkdf",
- "hmac 0.12.1",
- "keepass",
- "ml-dsa",
- "ml-kem",
- "orion",
- "rand",
- "reqwest",
- "serde",
- "serde_json",
- "sha1",
- "sha2 0.10.9",
- "thiserror",
- "tokio",
- "unicode-normalization",
- "uuid",
- "x25519-dalek",
- "zeroize",
 ]
 
 [[package]]
@@ -2500,21 +2508,6 @@ dependencies = [
  "js-sys",
  "serde_core",
  "wasm-bindgen",
-]
-
-[[package]]
-name = "vault-wasm"
-version = "0.1.0"
-dependencies = [
- "base64 0.22.1",
- "getrandom 0.2.17",
- "project_core",
- "serde",
- "serde-wasm-bindgen",
- "serde_json",
- "uuid",
- "wasm-bindgen",
- "wasm-bindgen-futures",
 ]
 
 [[package]]

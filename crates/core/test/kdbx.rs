@@ -1,5 +1,5 @@
 use chrono::{TimeZone, Utc};
-use project_core::{
+use core_lair::{
     import_export::kdbx::{export_kdbx, import_kdbx},
     models::{Node, Totp, Vault},
 };

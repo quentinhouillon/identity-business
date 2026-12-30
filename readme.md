@@ -1,6 +1,6 @@
 # WASM API
 
-This package exposes Rust core functionality (`project_core`) to JavaScript and TypeScript through WebAssembly (`vault-wasm`).
+This package exposes Rust core functionality (`core-lair`) to JavaScript and TypeScript through WebAssembly (`core-wasm`).
 
 It provides:
 
@@ -106,7 +106,7 @@ try {
 All cryptographic secrets (private identity keys, derived `encKey`, and Vault keys) stay inside WASM memory. JavaScript interacts with them through an opaque `Session` instance and UUID handles.
 
 ```typescript
-import { Session } from "vault-wasm";
+import { Session } from "core-wasm";
 
 const session = new Session();
 

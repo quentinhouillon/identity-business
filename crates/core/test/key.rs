@@ -1,4 +1,4 @@
-use project_core::crypto::{
+use core_lair::crypto::{
     crypto_error::CryptoError,
     key::{
         IdentityKeys, PROTOCOL_VERSION, PublicIdentity, SIGNATURE_SIZE, TrustStatus,

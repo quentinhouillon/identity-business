@@ -1,4 +1,4 @@
-use project_core::session::{Session, dispatch::dispatch_sync};
+use core_lair::session::{Session, dispatch::dispatch_sync};
 use serde_json::{Value, json};
 use uuid::Uuid;
 

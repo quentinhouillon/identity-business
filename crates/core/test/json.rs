@@ -1,5 +1,5 @@
 use chrono::{TimeZone, Utc};
-use project_core::{
+use core_lair::{
     import_export::json::{export_json, import_json},
     models::{Edge, Group, Identifier, Node, Vault},
 };

@@ -1,10 +1,10 @@
 # `core-uniffi`
 
-Native UniFFI bindings for `project_core`, intended for React Native (iOS & Android) via [`uniffi-bindgen-react-native`](https://jhugman.github.io/uniffi-bindgen-react-native/) (`ubrn`).
+Native UniFFI bindings for `core-lair`, intended for React Native (iOS & Android) via [`uniffi-bindgen-react-native`](https://jhugman.github.io/uniffi-bindgen-react-native/) (`ubrn`).
 
 ## API Surface
 
-Mirrors `crates/wasm` (`vault-wasm`) using JSON / Base64 strings across the FFI boundary:
+Mirrors `crates/wasm` (`core-wasm`) using JSON / Base64 strings across the FFI boundary:
 
 - `Session` (`new()`, `async call(op, argsJson)`) — opaque in-memory keyring (`session-export` intentionally disabled on native targets). Sync/CPU operations (including Argon2id) run on Tokio's blocking thread pool; network ops (`breached`, `checkIdentifiers`) run asynchronously without holding the session lock.
 - `blastRadius(edgesJson, nodesJson, startId)` / `vaultHealth(edgesJson, nodesJson, nowTimestamp)`
@@ -14,7 +14,7 @@ Mirrors `crates/wasm` (`vault-wasm`) using JSON / Base64 strings across the FFI 
 - `exportBitwarden` / `importBitwarden`
 - `exportOnepasswordCsv` / `importOnepasswordCsv`
 
-Errors are surfaced as `CoreError.Api { code, message }`, using the same error codes as `vault-wasm`.
+Errors are surfaced as `CoreError.Api { code, message }`, using the same error codes as `core-wasm`.
 
 ## React Native (`ubrn`) Setup
 
@@ -23,7 +23,7 @@ Point `ubrn.config.yaml` in your React Native module to this crate:
 ```yaml
 rust:
   directory: ../path/to/identity-business
-  manifestPath: crates/core-uniffi/Cargo.toml
+  manifestPath: crates/uniffi/Cargo.toml
 ```
 
 Then build native libraries and generate TypeScript + JSI C++ bindings:
