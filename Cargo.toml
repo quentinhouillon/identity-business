@@ -4,6 +4,7 @@ members = [
     "crates/core",
     "crates/wasm",
     "crates/uniffi",
+    "crates/tauri",
 ]
 
 resolver = "2"
